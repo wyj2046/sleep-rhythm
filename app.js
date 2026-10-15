@@ -24,6 +24,7 @@
   ];
   const trendCore = window.SleepTrendCore;
   const entryDetails = window.SleepEntryDetails;
+  const almanacView = window.SleepAlmanacView;
 
   if (!trendCore) {
     throw new Error("SleepTrendCore failed to load.");
@@ -62,7 +63,9 @@
     showHistory: false,
     summaryDays: 28,
     showMedian: loadChartPreferences().showMedian !== false,
+    followLatest: true,
   };
+  const workspaceUi = { page: "journal", noticeTimer: 0 };
   const cloudQueue = loadCloudQueue();
   const formDraftState = { entryDirty: false, settingsDirty: false };
 
@@ -120,17 +123,33 @@
     signOutBtn: $("#signOutBtn"),
     syncNowBtn: $("#syncNowBtn"),
     googleButtonHost: $("#googleButtonHost"),
+    recordDialog: $("#recordDialog"),
+    settingsDialog: $("#settingsDialog"),
+    recordDialogTitle: $("#recordDialogTitle"),
+    journalPage: $("#journalPage"),
+    ledgerPage: $("#ledgerPage"),
+    headerDate: $("#headerDate"),
+    journalIntro: $("#journalIntro"),
+    archiveTitle: $("#archiveTitle"),
+    consecutiveSummary: $("#consecutiveSummary"),
+    monthPreviousBtn: $("#monthPreviousBtn"),
+    monthNextBtn: $("#monthNextBtn"),
+    continuousOverview: $("#continuousOverview"),
+    appNotice: $("#appNotice"),
+    backupMenu: $("#backupMenu"),
   };
 
   init();
 
   function init() {
+    if (!almanacView) throw new Error("SleepAlmanacView failed to load.");
     ensureCloudElements();
     renderTags();
     hydrateForms();
     updateTrendSourceStatus("local");
     els.medianToggle.checked = trendUi.showMedian;
     bindEvents();
+    showPage("journal");
     render();
     initCloudSync();
     if (window.lucide) {
@@ -142,11 +161,38 @@
 
   function bindEvents() {
     els.form.addEventListener("submit", saveEntry);
-    els.resetFormBtn.addEventListener("click", resetEntryForm);
+    els.resetFormBtn.addEventListener("click", () => {
+      if (resetEntryForm()) renderRecordHeading();
+    });
     els.settingsForm.addEventListener("submit", saveSettings);
     ["input", "change"].forEach((eventName) => {
-      els.form.addEventListener(eventName, () => { formDraftState.entryDirty = true; });
+      els.form.addEventListener(eventName, () => { formDraftState.entryDirty = true; renderRecordAction(); });
       els.settingsForm.addEventListener(eventName, () => { formDraftState.settingsDirty = true; });
+    });
+    els.sleepDate.addEventListener("change", renderRecordHeading);
+    document.querySelectorAll("[data-page-target]").forEach((button) => {
+      button.addEventListener("click", () => showPage(button.dataset.pageTarget));
+    });
+    document.querySelectorAll("[data-open-record]").forEach((button) => {
+      button.addEventListener("click", openRecordDialog);
+    });
+    document.querySelectorAll("[data-open-settings]").forEach((button) => {
+      button.addEventListener("click", () => openDialog(els.settingsDialog));
+    });
+    document.querySelectorAll("[data-close-dialog]").forEach((button) => {
+      button.addEventListener("click", () => closeDialog(button.closest("dialog")));
+    });
+    [els.recordDialog, els.settingsDialog].forEach((dialog) => {
+      dialog.addEventListener("click", (event) => {
+        if (event.target !== dialog) return;
+        const bounds = dialog.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeDialog(dialog);
+      });
+    });
+    els.monthPreviousBtn.addEventListener("click", () => moveMonth(-1));
+    els.monthNextBtn.addEventListener("click", () => moveMonth(1));
+    els.continuousOverview.addEventListener("toggle", () => {
+      if (els.continuousOverview.open && trendUi.model) renderOverviewChart(trendUi.model);
     });
     els.driftThreshold.addEventListener("input", () => {
       els.driftValue.textContent = `${Number(els.driftThreshold.value) || defaultSettings.driftThreshold} 分钟`;
@@ -174,12 +220,14 @@
     els.entrySearch.addEventListener("input", () => renderEntries(analyzeEntries()));
     els.recordTodayLink.addEventListener("click", (event) => {
       event.preventDefault();
+      if (formDraftState.entryDirty || els.editingId.value) {
+        openRecordDialog();
+        return;
+      }
       const todayEntry = state.entries.find((entry) => entry.date === todayString());
       const opened = todayEntry ? editEntry(todayEntry) : resetEntryForm();
       if (!opened) return;
-      window.location.hash = "entryForm";
-      els.form.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
-      els.sleepDate.focus({ preventScroll: true });
+      openRecordDialog();
     });
     els.medianToggle.addEventListener("change", toggleMedian);
     els.monthJump.addEventListener("click", handleMonthJump);
@@ -191,6 +239,69 @@
       const inTrendWorkspace = event.target && event.target.closest && event.target.closest("#trendWorkspace");
       if (event.key === "Escape" && trendUi.selectedDate && inTrendWorkspace) clearTrendSelection();
     });
+  }
+
+  function showPage(page) {
+    workspaceUi.page = page === "ledger" ? "ledger" : "journal";
+    els.journalPage.hidden = workspaceUi.page !== "journal";
+    els.ledgerPage.hidden = workspaceUi.page !== "ledger";
+    document.querySelectorAll("[data-page-target]").forEach((button) => {
+      const active = button.dataset.pageTarget === workspaceUi.page;
+      button.classList.toggle("active", active);
+      button.classList.toggle("is-active", active);
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
+    if (workspaceUi.page === "journal" && trendUi.model) renderChart();
+    if (typeof window.scrollTo === "function") window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  function openDialog(dialog) {
+    if (dialog && !dialog.open && typeof dialog.showModal === "function") dialog.showModal();
+  }
+
+  function closeDialog(dialog) {
+    // Closing a sheet keeps its draft, including the identity of an edited night.
+    if (dialog && dialog.open && typeof dialog.close === "function") dialog.close();
+  }
+
+  function renderRecordHeading() {
+    const editing = Boolean(els.editingId.value);
+    els.recordDialogTitle.textContent = editing ? "编辑这一晚" : "记下这一晚";
+    renderRecordAction();
+  }
+
+  function renderRecordAction() {
+    const todayRecorded = state.entries.some((entry) => entry.date === todayString());
+    const label = els.editingId.value ? "继续编辑" : formDraftState.entryDirty ? "继续记录" : todayRecorded ? "查看今天" : "记下昨夜";
+    els.recordTodayLink.innerHTML = `${label} <span aria-hidden="true">↗</span>`;
+  }
+
+  function openRecordDialog() {
+    renderRecordHeading();
+    openDialog(els.recordDialog);
+    els.sleepDate.focus({ preventScroll: true });
+  }
+
+  function notify(message, tone = "success") {
+    els.appNotice.textContent = message;
+    els.appNotice.dataset.tone = tone;
+    els.appNotice.hidden = false;
+    clearTimeout(workspaceUi.noticeTimer);
+    workspaceUi.noticeTimer = setTimeout(() => { els.appNotice.hidden = true; }, 6500);
+  }
+
+  function moveMonth(delta) {
+    const model = trendUi.model;
+    if (!model || !model.chronologicalMonths.length) return;
+    const index = model.chronologicalMonths.findIndex((month) => month.key === trendUi.activeMonth);
+    const month = model.chronologicalMonths[clamp(index + delta, 0, model.chronologicalMonths.length - 1)];
+    if (!month) return;
+    const latest = month.days.filter((day) => day.item).at(-1);
+    trendUi.followLatest = false;
+    trendUi.activeMonth = month.key;
+    trendUi.selectedDate = latest ? latest.date : "";
+    renderChart();
   }
 
   function ensureCloudElements() {
@@ -311,6 +422,9 @@
     }
 
     sortEntries();
+    trendUi.selectedDate = date;
+    trendUi.activeMonth = date.slice(0, 7);
+    trendUi.followLatest = date === state.entries.at(-1)?.date;
     persistEntries();
     replacedIds.forEach(queueCloudDelete);
     queueCloudUpsert(savedEntry);
@@ -319,6 +433,8 @@
     els.entryMessage.dataset.tone = "success";
     els.entryMessage.hidden = false;
     render();
+    closeDialog(els.recordDialog);
+    notify(`${formatDate(date)}的记录已保存。`);
   }
 
   function saveSettings(event) {
@@ -350,6 +466,8 @@
     queueCloudSettings(state.settings);
     formDraftState.settingsDirty = false;
     render();
+    closeDialog(els.settingsDialog);
+    notify("新目标已从今天起使用，历史记录仍按当晚目标判断。");
   }
 
   function hydrateEntryDetails(entry = null) {
@@ -394,28 +512,31 @@
     const last = summary.lastAnomaly;
     const lastInWindow = last && last.date >= summary.startDate;
     els.trendTitle.textContent = summary.count
-      ? `最近 ${summary.expectedDays} 天，${summary.withinRuleCount} 晚未触发时间规则`
+      ? `最近 ${summary.expectedDays} 天，${summary.withinRuleCount} 晚在当日时间规则内`
       : "从今天开始，认识自己的节律";
     els.summaryText.textContent = summary.count
-      ? `${shortDate(summary.startDate)}—${shortDate(summary.endDate)} · 已记录 ${summary.count}/${summary.expectedDays} 晚。${lastInWindow ? `最近一次标记在 ${shortDate(last.date)}：${last.targetReasons.join("、")}。` : "这段时间的记录均未触发时间规则。"}`
-      : "记下就寝与离床时间，再慢慢观察变化。";
+      ? `${shortDate(summary.startDate)}—${shortDate(summary.endDate)} · 已记录 ${summary.count}/${summary.expectedDays} 晚。${lastInWindow ? `最近一次标记在 ${shortDate(last.date)}。` : "各晚均在当日时间规则内。"}`
+      : "记下就寝和离床时间，慢慢积累自己的日常。";
     const wake = Number.isFinite(summary.averageWake) ? Math.round(summary.averageWake) % 1440 : null;
     const cards = [
-      { label: "时间规则内", value: summary.count ? `${summary.withinRuleCount} / ${summary.count}` : "—", hint: "按每晚当时的目标" },
-      { label: "平均记录时段", value: summary.count ? formatDuration(summary.averageDuration) : "—", hint: "未扣除清醒时间" },
-      { label: "平均起床", value: wake == null ? "—" : `${String(Math.floor(wake / 60)).padStart(2, "0")}:${String(wake % 60).padStart(2, "0")}`, hint: "起床与睡醒分开记录" },
-      { label: "连续规则内", value: summary.count ? `${summary.consecutiveWithinRules} 晚` : "—", hint: "截至最新记录 · 缺日中断" },
+      { label: "晚在当日时间规则内", value: summary.count ? `${summary.withinRuleCount}<span class="stat-denominator"> / ${summary.count}</span>` : "—" },
+      { label: "平均记录时段", value: summary.count ? formatDuration(summary.averageDuration) : "—" },
+      { label: "平均离床", value: wake == null ? "—" : `${String(Math.floor(wake / 60)).padStart(2, "0")}:${String(wake % 60).padStart(2, "0")}` },
     ];
-    els.statsGrid.innerHTML = cards.map((card) => `<article class="stat-card"><span>${card.label}</span><strong>${card.value}</strong><small>${card.hint}</small></article>`).join("");
+    els.statsGrid.innerHTML = cards.map((card) => `<article class="stat-card"><strong>${card.value}</strong><span>${card.label}</span></article>`).join("");
     els.periodSwitch.querySelectorAll("[data-summary-days]").forEach((button) => button.setAttribute("aria-pressed", String(Number(button.dataset.summaryDays) === trendUi.summaryDays)));
+    const first = analysis.items[0];
+    const start = first ? formatHistoryDate(first.date) : "";
+    els.journalIntro.textContent = first ? `从 ${start}开始，已经记下 ${analysis.items.length} 个夜晚。` : "记下每一晚的两端，让生活有迹可循。";
+    els.headerDate.textContent = new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" });
+    els.consecutiveSummary.textContent = summary.count ? `连续规则内 ${summary.consecutiveWithinRules} 晚 · 截至最新记录，缺日中断` : "今天，写下第一晚。";
     els.dataFreshness.textContent = summary.latestDate ? `最新记录 ${summary.latestDate} · 共 ${analysis.items.length} 晚` : "尚无记录";
     const coverage = [];
-    if (summary.unrecordedSinceLatest) coverage.push(`此浏览器截至昨天还有 ${summary.unrecordedSinceLatest} 天未见记录，请先刷新核对`);
+    if (summary.unrecordedSinceLatest) coverage.push(`截至昨天还有 ${summary.unrecordedSinceLatest} 天未见记录，请先刷新核对`);
     if (summary.missingDatesInWindow.length) coverage.push(`摘要期间缺 ${summary.missingDatesInWindow.length} 天：${summary.missingDatesInWindow.map(shortDate).join("、")}`);
     coverage.push(summary.todayRecorded ? "今天已记录" : "今天待记录");
     els.recordCoverage.textContent = coverage.join(" · ");
-    els.recordTodayLink.innerHTML = `${summary.todayRecorded ? "查看今天" : "记录今天"} <i data-lucide="arrow-up-right"></i>`;
-    window.lucide && window.lucide.createIcons();
+    renderRecordAction();
   }
 
   function renderChart(analysis = analyzeEntries()) {
@@ -428,6 +549,9 @@
       els.chart.setAttribute("viewBox", `0 0 ${width} 100`);
       els.chart.innerHTML = `<text x="${width / 2}" y="54" text-anchor="middle" class="empty-state">还没有记录</text>`;
       els.monthJump.innerHTML = "";
+      els.archiveTitle.textContent = "从第一章开始";
+      els.monthPreviousBtn.disabled = true;
+      els.monthNextBtn.disabled = true;
       els.monthCharts.innerHTML = '<p class="trend-empty">保存第一晚记录后，这里会按月展示完整节律。</p>';
       els.dayDetail.innerHTML = "";
       els.dayDetail.hidden = true;
@@ -450,6 +574,10 @@
     const anomalies = items.filter((item) => item.targetReasons.length);
     const range = trendCore.getChartRange(items, state.settings);
 
+    if (trendUi.followLatest && items.length) {
+      trendUi.selectedDate = items.at(-1).date;
+      trendUi.activeMonth = items.at(-1).date.slice(0, 7);
+    }
     if (trendUi.selectedDate && !itemByDate.has(trendUi.selectedDate)) trendUi.selectedDate = "";
     if (!months.some((month) => month.key === trendUi.activeMonth)) trendUi.activeMonth = months[0]?.key || "";
 
@@ -477,7 +605,7 @@
     const first = model.items[0];
     const latest = model.items.at(-1);
     els.rangeLabel.textContent = `${first.date} → ${latest.date} · ${model.items.length} 晚`;
-    els.trendDescription.textContent = `全部历史共 ${model.items.length} 晚。蓝线表示就寝，红线表示起床，橙色外环表示触发时间规则；背景为目标至延后阈值。点击月份查看，点击日期读备注。`;
+    els.trendDescription.textContent = `全部历史共 ${model.items.length} 晚。蓝线表示就寝，珊瑚线表示离床，琥珀外环表示触发时间规则；背景为目标至延后阈值。点击月份查看，点击日期读备注。`;
   }
 
   function renderOverviewChart(model) {
@@ -537,21 +665,11 @@
   }
 
   function renderMonthJump(model) {
-    const selectedMonth = trendUi.activeMonth;
-    const spansYears = new Set(model.months.map((month) => month.year)).size > 1;
-    els.monthJump.innerHTML = model.months
-      .map(
-        (month) => `
-          <button
-            class="month-jump-button${month.key === selectedMonth ? " is-current" : ""}"
-            type="button"
-            data-month-target="${month.key}"
-            aria-label="查看 ${month.label}"
-            ${month.key === selectedMonth ? 'aria-current="true"' : ""}
-          >${spansYears ? `${String(month.year).slice(-2)}年` : ""}${month.month}月</button>
-        `,
-      )
-      .join("");
+    els.monthJump.innerHTML = almanacView.renderArchive(model, { selectedMonth: trendUi.activeMonth, selectedDate: trendUi.selectedDate });
+    els.archiveTitle.textContent = `${model.chronologicalMonths.length} 个章节，${model.items.length} 晚`;
+    const index = model.chronologicalMonths.findIndex((month) => month.key === trendUi.activeMonth);
+    els.monthPreviousBtn.disabled = index <= 0;
+    els.monthNextBtn.disabled = index < 0 || index >= model.chronologicalMonths.length - 1;
   }
 
   function renderMonthCharts(model) {
@@ -560,118 +678,10 @@
   }
 
   function renderMonthSection(month, model) {
-    const first = month.days[0].date;
-    const last = month.days.at(-1).date;
-    const anomalyText = month.anomalyCount ? ` · ${month.anomalyCount} 次偏离` : "";
-    const frame = getMonthChartFrame();
-    return `
-      <section class="month-section" id="month-${month.key}" data-month-section="${month.key}">
-        <header class="month-header">
-          <h3 class="month-title">${month.label}</h3>
-          <span class="month-meta">${shortDate(first)}–${shortDate(last)} · ${month.recordCount} 晚${anomalyText}</span>
-        </header>
-        <svg
-          class="month-chart"
-          data-month-chart="${month.key}"
-          viewBox="0 0 ${frame.width} ${frame.height}"
-          preserveAspectRatio="xMidYMid meet"
-          role="group"
-          aria-label="${month.label}睡眠趋势，共 ${month.recordCount} 晚"
-        ><title>${month.label}睡眠趋势</title><desc>蓝线表示就寝，红线表示起床，橙色外环表示偏离。可用方向键浏览记录。</desc>${renderMonthSvg(month, model, frame)}</svg>
-      </section>
-    `;
-  }
-
-  function getMonthChartFrame() {
-    const mobile = window.innerWidth <= 760;
-    return {
-      mobile,
-      width: mobile ? 360 : 820,
-      height: mobile ? 186 : 226,
-      margin: mobile
-        ? { top: 14, right: 10, bottom: 28, left: 42 }
-        : { top: 14, right: 16, bottom: 32, left: 52 },
-    };
-  }
-
-  function renderMonthSvg(month, model, frame = getMonthChartFrame()) {
-    const { mobile, width, height, margin } = frame;
-    const plotWidth = width - margin.left - margin.right;
-    const plotHeight = height - margin.top - margin.bottom;
-    const x = (index) => margin.left + (month.days.length === 1 ? plotWidth / 2 : (index / (month.days.length - 1)) * plotWidth);
-    const y = (minutes) => margin.top + ((minutes - model.range.min) / (model.range.max - model.range.min)) * plotHeight;
-    const tickStep = mobile ? 180 : 120;
-    const yTicks = makeTimeTicks(model.range.min, model.range.max, tickStep);
-    const grid = yTicks
-      .map(
-        (tick) => `
-          <line class="month-grid-line" x1="${margin.left}" y1="${y(tick)}" x2="${width - margin.right}" y2="${y(tick)}"></line>
-          <text class="month-axis-label" x="${margin.left - 8}" y="${y(tick) + 3}" text-anchor="end">${formatAxisTime(tick)}</text>
-        `,
-      )
-      .join("");
-    const tickIndexes = month.days.length <= 7
-      ? month.days.map((_, index) => index)
-      : month.days.map((day, index) => ({ day, index })).filter(({ day, index }) => index === 0 || index === month.days.length - 1 || day.dayOfMonth % 5 === 0).map(({ index }) => index);
-    const dateLabels = tickIndexes
-      .map((index) => `<text class="month-date-label" x="${x(index)}" y="${height - 7}" text-anchor="middle">${month.days[index].dayOfMonth}</text>`)
-      .join("");
-    const sleepPath = trendCore.makeContinuousPath(month.days.map((day, index) => (day.item ? [x(index), y(day.item.bedNorm)] : null)));
-    const wakePath = trendCore.makeContinuousPath(month.days.map((day, index) => (day.item ? [x(index), y(day.item.wakeNorm)] : null)));
-    const bedMedian = trendCore.makeContinuousPath(month.days.map((day, index) => (trendUi.showMedian && Number.isFinite(day.bedMedian) ? [x(index), y(day.bedMedian)] : null)));
-    const wakeMedian = trendCore.makeContinuousPath(month.days.map((day, index) => (trendUi.showMedian && Number.isFinite(day.wakeMedian) ? [x(index), y(day.wakeMedian)] : null)));
-    const selectedIndex = month.days.findIndex((day) => day.date === trendUi.selectedDate);
-    const selected =
-      selectedIndex >= 0
-        ? `<rect class="month-selection" x="${x(selectedIndex) - 9}" y="${margin.top}" width="18" height="${plotHeight}" rx="9"></rect>`
-        : "";
-    const missing = month.days
-      .map((day, index) => (!day.item ? `<line class="missing-day" x1="${x(index)}" y1="${height - margin.bottom + 4}" x2="${x(index)}" y2="${height - margin.bottom + 10}"></line>` : ""))
-      .join("");
-    const points = month.days
-      .map((day, index) => {
-        if (!day.item) return "";
-        const item = day.item;
-        const isAlert = item.targetReasons.length > 0;
-        const isSelected = item.date === trendUi.selectedDate;
-        return `
-          <g
-            class="chart-day${isAlert ? " is-alert" : ""}${isSelected ? " is-selected" : ""}"
-            data-date="${item.date}"
-            role="button"
-            tabindex="${isAlert || isSelected ? "0" : "-1"}"
-            aria-label="${escapeHtml(trendDayAriaLabel(item))}"
-          >
-            ${isAlert ? `<circle class="anomaly-ring" cx="${x(index)}" cy="${y(item.bedNorm)}" r="7"></circle>` : ""}
-            <circle class="month-point sleep" cx="${x(index)}" cy="${y(item.bedNorm)}" r="3.7"></circle>
-            <circle class="month-point wake" cx="${x(index)}" cy="${y(item.wakeNorm)}" r="3.7"></circle>
-          </g>
-        `;
-      })
-      .join("");
-
-    return `
-      ${targetBandTimelineMarkup(month.days, x, y, model.range, margin.left, plotWidth)}
-      <rect
-        class="month-hit"
-        data-month="${month.key}"
-        x="${margin.left}"
-        y="${margin.top}"
-        width="${plotWidth}"
-        height="${plotHeight}"
-        tabindex="0"
-        role="button"
-        aria-label="${month.label}趋势图。使用左右方向键浏览记录，按回车查看详情。"
-      ></rect>
-      ${grid}
-      ${selected}
-      <path class="month-line sleep" d="${sleepPath}"></path>
-      <path class="month-line wake" d="${wakePath}"></path>
-      ${trendUi.showMedian ? `<path class="month-median sleep" d="${bedMedian}"></path><path class="month-median wake" d="${wakeMedian}"></path>` : ""}
-      ${missing}
-      ${points}
-      ${dateLabels}
-    `;
+    return almanacView.renderMonthSection(month, model, {
+      selectedDate: trendUi.selectedDate,
+      chapterIndex: model.chronologicalMonths.findIndex((candidate) => candidate.key === month.key),
+    });
   }
 
   function targetBandTimelineMarkup(days, x, y, range, left, width) {
@@ -724,66 +734,45 @@
 
   function renderDayDetail(model) {
     const item = model.selectedItem;
+    els.dayDetail.hidden = false;
     if (!item) {
-      els.dayDetail.hidden = true;
-      els.dayDetail.innerHTML = "";
+      els.dayDetail.classList.add("is-empty");
+      els.dayDetail.innerHTML = '<p class="detail-eyebrow">每一晚，都有它的背景</p><h3>读这一页。</h3><p class="detail-note muted">点选左侧的一天，查看真实时刻、当晚目标和生活备注。</p>';
       return;
     }
-
     const index = model.items.findIndex((candidate) => candidate.date === item.date);
     const previous = model.items[index - 1];
     const next = model.items[index + 1];
     const reasons = item.targetReasons.length
       ? item.targetReasons.map((reason) => `<span class="reason-pill">${escapeHtml(reason)}</span>`).join("")
-      : '<span class="reason-pill stable">未触发时间规则</span>';
+      : '<span class="reason-pill stable">当晚时间规则内</span>';
     const tagsMarkup = item.tags.length
       ? `<div class="detail-tags">${item.tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div>`
       : "";
-
-    els.dayDetail.hidden = false;
+    const weekday = new Date(`${item.date}T12:00:00`).toLocaleDateString("zh-CN", { weekday: "long" });
+    const date = item.date.slice(5).replace("-", ".");
     els.dayDetail.classList.remove("is-empty");
     els.dayDetail.innerHTML = `
+      <div class="page-index"><span>第 ${index + 1} 页${index === model.items.length - 1 ? " · 最新记录" : ""}</span><span>${item.date.slice(0, 4)}</span></div>
       <header class="night-detail-header">
-        <div>
-          <p class="detail-eyebrow">已选日期</p>
-          <h3>${formatDate(item.date)}</h3>
-        </div>
-        <button class="detail-close" type="button" data-detail-action="close" aria-label="关闭日期详情">
-          <i data-lucide="x"></i>
-        </button>
+        <div><h3>${date}</h3><span class="detail-weekday">${weekday}</span></div>
+        <button class="detail-close" type="button" data-detail-action="close" aria-label="关闭日期详情">×</button>
       </header>
       <div class="night-detail-stats">
-        <div><span>${entryDetails.bedtimeLabel(item)}</span><strong class="sleep-text">${item.bedTime}</strong></div>
-        <div><span>起床</span><strong class="wake-text">${item.wakeTime}</strong></div>
-        <div><span>记录时段</span><strong>${formatDurationLong(item.duration)}</strong></div>
+        <div><strong class="sleep-text">${item.bedTime}</strong><span>${entryDetails.bedtimeLabel(item)}</span></div>
+        <div><strong class="wake-text">${item.wakeTime}</strong><span>离床</span></div>
+        <div><span>记录时段</span><strong>${formatDuration(item.duration)}</strong></div>
       </div>
-      <div class="detail-section">
-        <span class="detail-label">状态</span>
-        <div class="reason-list">${reasons}</div>
-      </div>
-      <div class="detail-section">
-        <span class="detail-label">当日目标</span>
-        <p class="detail-note">就寝 ${item.appliedTarget.targetBed} · 起床 ${item.appliedTarget.targetWake} · 晚于目标超过 ${item.appliedTarget.driftThreshold} 分钟时标记</p>
-      </div>
-      ${renderOptionalDetails(item)}
       ${tagsMarkup}
-      ${item.note ? `<div class="detail-section"><span class="detail-label">备注</span><p class="detail-note">${escapeHtml(item.note)}</p></div>` : ""}
-      <button class="detail-edit" type="button" data-detail-action="edit">
-        <i data-lucide="pencil"></i>
-        编辑这晚记录
-      </button>
+      <div class="detail-section detail-life-note"><span class="detail-label">生活备注</span><p class="detail-note">${item.note ? escapeHtml(item.note) : "这晚没有填写备注。"}</p></div>
+      ${renderOptionalDetails(item)}
+      <div class="detail-section"><span class="detail-label">当晚目标</span><p class="detail-note detail-target-copy">${item.appliedTarget.targetBed} / ${item.appliedTarget.targetWake} · 晚于目标超过 ${item.appliedTarget.driftThreshold} 分钟时标记</p><div class="reason-list">${reasons}</div></div>
+      <button class="detail-edit" type="button" data-detail-action="edit">编辑这一晚 <span aria-hidden="true">↗</span></button>
       <div class="detail-pager">
-        <button type="button" data-detail-action="previous" ${previous ? "" : "disabled"}>
-          <i data-lucide="chevron-left"></i>
-          上一晚
-        </button>
+        <button type="button" data-detail-action="previous" ${previous ? "" : "disabled"}>← 上一晚</button>
         <span>${index + 1} / ${model.items.length}</span>
-        <button type="button" data-detail-action="next" ${next ? "" : "disabled"}>
-          下一晚
-          <i data-lucide="chevron-right"></i>
-        </button>
-      </div>
-    `;
+        <button type="button" data-detail-action="next" ${next ? "" : "disabled"}>下一晚 →</button>
+      </div>`;
   }
 
   function renderOptionalDetails(item) {
@@ -797,69 +786,29 @@
 
   function handleTrendClick(event) {
     const day = event.target.closest("[data-date]");
-    if (day) {
-      selectTrendDate(day.dataset.date);
-      return;
-    }
-    const monthHit = event.target.closest(".month-hit");
-    if (monthHit) selectNearestMonthDate(event, monthHit.dataset.month);
+    if (day) selectTrendDate(day.dataset.date);
   }
 
   function handleTrendKeydown(event) {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const day = event.target.closest("[data-date]");
-    const monthHit = event.target.closest(".month-hit");
-    if (day && (event.key === "Enter" || event.key === " ")) {
+    if (!day) return;
+    if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       selectTrendDate(day.dataset.date, { focus: true });
-      return;
-    }
-    if ((day || monthHit) && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+    } else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
       event.preventDefault();
-      moveTrendSelection(event.key === "ArrowLeft" ? -1 : 1, monthHit && monthHit.dataset.month);
-      return;
-    }
-    if ((day || monthHit) && (event.key === "Home" || event.key === "End")) {
+      const delta = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+      moveTrendSelection(delta, "", day.dataset.date);
+    } else if (event.key === "Home" || event.key === "End") {
       event.preventDefault();
-      const monthKey = monthHit ? monthHit.dataset.month : day.dataset.date.slice(0, 7);
-      selectMonthEdge(monthKey, event.key === "Home" ? "first" : "last");
-      return;
-    }
-    if (monthHit && (event.key === "Enter" || event.key === " ")) {
-      event.preventDefault();
-      const month = trendUi.model.months.find((candidate) => candidate.key === monthHit.dataset.month);
-      const item = month && month.days.map((candidate) => candidate.item).filter(Boolean)[0];
-      if (item) selectTrendDate(item.date, { focus: true });
-    }
-  }
-
-  function selectNearestMonthDate(event, monthKey) {
-    const model = trendUi.model;
-    const month = model.months.find((candidate) => candidate.key === monthKey);
-    const svg = event.target.closest("svg");
-    if (!month || !svg) return;
-    const rect = svg.getBoundingClientRect();
-    const viewBox = svg.viewBox.baseVal;
-    const frame = getMonthChartFrame();
-    const left = frame.margin.left;
-    const right = frame.margin.right;
-    const plotWidth = viewBox.width - left - right;
-    const svgX = ((event.clientX - rect.left) / rect.width) * viewBox.width;
-    const targetIndex = Math.round(clamp((svgX - left) / plotWidth, 0, 1) * Math.max(0, month.days.length - 1));
-    let distance = 0;
-    while (distance < month.days.length) {
-      const leftDay = month.days[targetIndex - distance];
-      const rightDay = month.days[targetIndex + distance];
-      const item = (leftDay && leftDay.item) || (rightDay && rightDay.item);
-      if (item) {
-        selectTrendDate(item.date);
-        return;
-      }
-      distance += 1;
+      selectMonthEdge(day.dataset.date.slice(0, 7), event.key === "Home" ? "first" : "last");
     }
   }
 
   function selectTrendDate(date, options = {}) {
+    if (!trendUi.model.itemByDate.has(date)) return;
+    trendUi.followLatest = false;
     trendUi.selectedDate = date;
     trendUi.activeMonth = date.slice(0, 7);
     renderChart();
@@ -871,12 +820,10 @@
     }
   }
 
-  function moveTrendSelection(delta, monthKey = "") {
-    const items = monthKey
-      ? trendUi.model.items.filter((item) => item.date.startsWith(monthKey))
-      : trendUi.model.items;
+  function moveTrendSelection(delta, monthKey = "", fromDate = trendUi.selectedDate) {
+    const items = monthKey ? trendUi.model.items.filter((item) => item.date.startsWith(monthKey)) : trendUi.model.items;
     if (!items.length) return;
-    let index = items.findIndex((item) => item.date === trendUi.selectedDate);
+    let index = items.findIndex((item) => item.date === fromDate);
     if (index < 0) index = delta > 0 ? -1 : items.length;
     const next = items[clamp(index + delta, 0, items.length - 1)];
     if (next) selectTrendDate(next.date, { focus: true });
@@ -890,6 +837,7 @@
 
   function clearTrendSelection() {
     const restoreDate = trendUi.selectedDate;
+    trendUi.followLatest = false;
     trendUi.selectedDate = "";
     renderChart();
     if (restoreDate) {
@@ -911,13 +859,16 @@
   }
 
   function handleMonthJump(event) {
+    const day = event.target.closest("[data-archive-date]");
+    if (day) { selectTrendDate(day.dataset.archiveDate); return; }
     const button = event.target.closest("[data-month-target]");
     if (!button) return;
+    trendUi.followLatest = false;
     trendUi.activeMonth = button.dataset.monthTarget;
-    if (trendUi.selectedDate && !trendUi.selectedDate.startsWith(trendUi.activeMonth)) trendUi.selectedDate = "";
+    const month = trendUi.model.chronologicalMonths.find((candidate) => candidate.key === trendUi.activeMonth);
+    const latest = month && month.days.filter((candidate) => candidate.item).at(-1);
+    trendUi.selectedDate = latest ? latest.date : "";
     renderChart();
-    const target = document.querySelector(`#month-${trendUi.activeMonth}`);
-    target && target.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
   }
 
   function toggleMedian() {
@@ -998,11 +949,11 @@
                 <p class="item-meta">${entryDetails.bedtimeLabel(item)} ${item.bedTime} · 起床 ${item.wakeTime} · 记录 ${formatDuration(item.duration)}</p>
               </div>
               <div class="entry-actions">
-                <button class="mini-button" type="button" data-action="edit" data-id="${item.id}" title="编辑" aria-label="编辑">
-                  <i data-lucide="pencil"></i>
+                <button class="mini-button" type="button" data-action="edit" data-id="${escapeHtml(item.id)}" title="编辑" aria-label="编辑">
+                  <i data-lucide="pencil" aria-hidden="true"></i>编辑
                 </button>
-                <button class="mini-button delete" type="button" data-action="delete" data-id="${item.id}" title="删除" aria-label="删除">
-                  <i data-lucide="trash-2"></i>
+                <button class="mini-button delete" type="button" data-action="delete" data-id="${escapeHtml(item.id)}" title="删除" aria-label="删除">
+                  <i data-lucide="trash-2" aria-hidden="true"></i>删除
                 </button>
               </div>
             </div>
@@ -1036,8 +987,7 @@
     formDraftState.entryDirty = false;
     els.form.querySelector(".primary-button").innerHTML = '<i data-lucide="save"></i>更新记录';
     window.lucide && window.lucide.createIcons();
-    window.location.hash = "entryForm";
-    els.form.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+    openRecordDialog();
     return true;
   }
 
@@ -1366,6 +1316,7 @@
     if (status === "checking") label = pendingCount ? `正在同步 · ${pendingCount} 项待处理` : "正在读取云端";
     if (status === "error") label = pendingCount ? `同步异常 · ${pendingCount} 项待处理` : "云端读取异常";
     if (status === "local" && pendingCount) label = `本地缓存 · ${pendingCount} 项待同步`;
+    if (status === "local" && !syncState.configured) label = "本地保存 · 未启用云同步";
     if (status === "synced") {
       label = pendingCount ? `云端数据 · ${pendingCount} 项待同步` : `云端数据${syncedAt ? ` · ${syncedAt}` : ""}`;
     }
@@ -1483,6 +1434,8 @@
         queueCloudImport(importedWinners, state.settings);
         hydrateForms();
         render();
+        if (els.backupMenu) els.backupMenu.open = false;
+        notify(`备份已恢复，共 ${state.entries.length} 晚记录。`);
       } catch (error) {
         alert("导入失败，请检查 JSON 文件。");
       } finally {
