@@ -295,3 +295,97 @@ test("returns explicit empty summary values when there are no available observat
   assert.deepEqual(core.getRecentSummary(futureItems, { asOfDate: "2026-10-04" }), empty);
   assert.equal(core.getRecentSummary().asOfDate, null);
 });
+
+test("compares consecutive calendar weeks ending at the last valid record by the cutoff", () => {
+  const { items } = core.analyzeEntries([
+    entry("future", "2027-01-09", "02:00"),
+    entry("invalid", "2027-01-05", "24:10"),
+    { ...entry("latest", "2027-01-04", "23:00"), updatedAt: "2027-01-05T12:00:00Z" },
+    entry("previous", "2026-12-22", "23:20"),
+    entry("outside", "2026-12-21", "23:00"),
+    { ...entry("stale", "2027-01-04", "01:30"), updatedAt: "2027-01-04T12:00:00Z" },
+    entry("first", "2026-12-29", "23:10"),
+  ], settings);
+  const before = structuredClone(items);
+  const { current, previous } = core.getPeriodComparison(items, { asOfDate: "2027-01-07" });
+  assert.deepEqual([current.startDate, current.endDate], ["2026-12-29", "2027-01-04"]);
+  assert.deepEqual([previous.startDate, previous.endDate], ["2026-12-22", "2026-12-28"]);
+  assert.deepEqual(current.items.map((item) => item.id), ["first", "latest"]);
+  assert.deepEqual(previous.items.map((item) => item.id), ["previous"]);
+  assert.deepEqual([current.count, previous.count, current.expectedDays, previous.expectedDays], [2, 1, 7, 7]);
+  assert.equal(current.markedCount, 0);
+  assert.equal(current.medianBed, 1385);
+  assert.equal(previous.medianBed, 1400);
+  assert.deepEqual(items, before);
+});
+
+test("28-day windows include leap day and keep the boundary between periods exclusive", () => {
+  const { items } = core.analyzeEntries([
+    entry("1", "2028-01-08", "23:00"),
+    entry("2", "2028-02-04", "23:00"),
+    entry("3", "2028-02-05", "23:35"),
+    entry("4", "2028-02-29", "23:35"),
+    entry("5", "2028-03-03", "23:35"),
+  ], settings);
+  const { current, previous } = core.getPeriodComparison(items, { windowDays: 28 });
+  assert.deepEqual([current.startDate, current.endDate, current.expectedDays], ["2028-02-05", "2028-03-03", 28]);
+  assert.deepEqual([previous.startDate, previous.endDate, previous.expectedDays], ["2028-01-08", "2028-02-04", 28]);
+  assert.deepEqual([previous.count, previous.markedCount, current.count, current.markedCount], [2, 0, 3, 3]);
+});
+
+test("monthly medians use normalized times, independent durations, and unrounded half minutes", () => {
+  const { items } = core.analyzeEntries([
+    entry("a", "2028-02-01", "23:51", "06:01"),
+    entry("b", "2028-02-02", "00:10", "06:00"),
+    entry("c", "2028-02-05", "23:00", "08:00"),
+    entry("d", "2028-02-29", "01:00", "08:31"),
+    entry("outside", "2028-03-01", "20:00", "07:00"),
+  ], settings);
+  const month = core.summarizePeriod(items, { startDate: "2028-02-01", endDate: "2028-02-29" });
+  assert.deepEqual([month.count, month.expectedDays], [4, 29]);
+  assert.equal(month.medianBed, 1440.5);
+  assert.equal(month.medianWake, 1860.5);
+  assert.equal(month.medianDuration, 410.5);
+});
+
+test("reason counts overlap while marked nights, wake-only nights, and each reason are distinct", () => {
+  const { items } = core.analyzeEntries([
+    entry("before-change", "2026-07-10", "23:00", "07:10"),
+    entry("wake-only", "2026-07-11", "23:00", "07:10"),
+    { ...entry("snapshot", "2026-07-12", "23:00", "07:10"), targetSnapshot: historicalSettings.targetHistory[0] },
+    entry("all-three", "2026-07-13", "01:45", "07:15"),
+    entry("short-only", "2026-07-14", "23:00", "04:50"),
+    entry("boundary", "2026-07-15", "23:30", "07:00"),
+    entry("bed-only", "2026-07-16", "23:31", "06:00"),
+  ], historicalSettings);
+  const { current } = core.getPeriodComparison(items);
+  assert.equal(current.count, 7);
+  assert.equal(current.markedCount, 4);
+  assert.equal(current.lateBedCount, 2);
+  assert.equal(current.lateWakeCount, 2);
+  assert.equal(current.onlyWakeCount, 1);
+  assert.equal(current.shortCount, 2);
+  const formatted = items.map((item) => ({
+    ...item,
+    targetReasonDetails: item.targetReasons.concat(item.targetReasons),
+    targetReasons: item.targetReasons.map(() => "已翻译"),
+  }));
+  assert.deepEqual(core.getPeriodComparison(formatted).current, { ...current, items: formatted });
+});
+
+test("empty periods retain known calendar spans without inventing observations or zero-valued medians", () => {
+  const { items } = core.analyzeEntries([entry("first", "2027-01-01", "23:00")], settings);
+  const empty = {
+    startDate: null, endDate: null, items: [], count: 0, expectedDays: 0,
+    medianBed: null, medianWake: null, medianDuration: null,
+    markedCount: 0, lateBedCount: 0, lateWakeCount: 0, shortCount: 0, onlyWakeCount: 0,
+  };
+  assert.deepEqual(core.getPeriodComparison(), { current: empty, previous: empty });
+  assert.deepEqual(core.getPeriodComparison(items, { asOfDate: "2026-12-31" }), { current: empty, previous: empty });
+  const { current, previous } = core.getPeriodComparison(items);
+  assert.deepEqual([current.count, current.expectedDays], [1, 7]);
+  assert.deepEqual(previous, { ...empty, startDate: "2026-12-19", endDate: "2026-12-25", expectedDays: 7 });
+  const month = { startDate: "2026-11-01", endDate: "2026-11-30" };
+  assert.deepEqual(core.summarizePeriod(items, month), { ...empty, ...month, expectedDays: 30 });
+  assert.deepEqual(core.summarizePeriod(items, { startDate: "2027-01-02", endDate: "2027-01-01" }), empty);
+});

@@ -38,6 +38,8 @@ test("publishes the same pure renderer in Node and a browser-like global without
   vm.runInNewContext(fs.readFileSync(require.resolve("../almanac-view.js"), "utf8"), context);
   assert.equal(typeof context.SleepAlmanacView.renderArchive, "function");
   assert.equal(typeof context.SleepAlmanacView.renderMonthSection, "function");
+  assert.equal(typeof context.SleepAlmanacView.renderMonthComparison, "function");
+  assert.equal(typeof context.SleepAlmanacView.renderOverviewMarks, "function");
   assert.equal(view.renderArchive({ chronologicalMonths: [] }), "");
 });
 
@@ -150,4 +152,112 @@ test("supports both core numeric reasons and the app's formatted string reasons 
   assert.match(formatted, /就寝比当晚目标晚 50 分钟/);
   assert.match(formatted, /离床比当晚目标晚 70 分钟/);
   assert.match(formatted, /class="almanac-day is-alert"/);
+});
+
+test("compares partial months by recorded nights, with a separate count for each triggered rule", () => {
+  const model = modelFor([
+    entry("2027-05-31"),
+    entry("2027-06-01", "23:50", "06:20"),
+    entry("2027-06-02", "01:20", "07:00"),
+    entry("2027-06-04", "23:00", "06:20"),
+  ]);
+  const before = structuredClone(model);
+  const { rows, info, intro } = view.renderMonthComparison(model, "2027-06", core);
+  assert.match(rows, /data-month-target="2027-06" aria-pressed="true"/);
+  assert.match(rows, /就寝中位时刻 23:50，离床中位时刻 06:20，3 晚中 2 晚有标记/);
+  assert.match(rows, /width:66\.6667%[^>]*><\/i><\/span>2 \/ 3/);
+  assert.match(info, /2027\.06\.01 — 06\.04/);
+  assert.match(info, /就寝延后标记<\/span><b>2 晚/);
+  assert.match(info, /离床延后标记<\/span><b>1 晚/);
+  assert.match(info, /记录时段不足 6 小时<\/span><b>1 晚/);
+  assert.match(info, /时段中位数<\/span><b>6小时30分钟/);
+  assert.match(info, /1 天未记录/);
+  assert.match(info, /data-month-read="2027-06"/);
+  assert.match(intro, /5 月 31 日，1 晚中有 0 晚/);
+  assert.match(intro, /6 月 1—4 日，3 晚中有 1 晚/);
+  assert.doesNotMatch(rows + info + intro, /睡着|睡眠时长|NaN|Infinity/);
+  assert.deepEqual(model, before);
+});
+
+test("month details follow per-night target and threshold changes including a single snapshot", () => {
+  const model = modelFor([
+    entry("2028-06-09", "23:00", "07:05"),
+    entry("2028-06-10", "23:00", "07:05"),
+    entry("2028-06-11", "23:00", "07:05", {
+      targetSnapshot: { ...settings, driftThreshold: 45 },
+    }),
+    entry("2028-06-12", "23:00", "07:05"),
+  ], {
+    targetHistory: [
+      { ...settings, targetWake: "06:50", effectiveFrom: "2028-05-01" },
+      { ...settings, effectiveFrom: "2028-06-10" },
+    ],
+  });
+  for (const item of model.items) {
+    item.targetReasonDetails = item.targetReasons;
+    item.targetReasons = item.targetReasons.map(() => "显示文字");
+  }
+  const { rows, info, intro } = view.renderMonthComparison(model, "missing-key", core);
+  assert.match(rows, /data-month-target="2028-06" aria-pressed="true"/);
+  assert.match(rows, /4 晚中 2 晚有标记/);
+  assert.match(info, /9 日 目标 23:00 → 06:50，延后超过 30 分钟/);
+  assert.match(info, /10 日 目标 23:00 → 06:20，延后超过 30 分钟/);
+  assert.match(info, /11 日 目标 23:00 → 06:20，延后超过 45 分钟/);
+  assert.match(info, /12 日 目标 23:00 → 06:20，延后超过 30 分钟/);
+  assert.match(intro, /目标或阈值有变化/);
+});
+
+test("handles empty histories and empty intervening months without fabricating medians", () => {
+  const empty = view.renderMonthComparison(modelFor([]), "", core);
+  assert.equal(empty.rows + empty.info, "");
+  assert.match(empty.intro, /第一晚/);
+  const model = modelFor([entry("2027-12-31"), entry("2028-01-01"), entry("2028-03-01")]);
+  const { rows, info, intro } = view.renderMonthComparison(model, "2028-02", core);
+  assert.match(rows, /<small>2027<\/small>12 月/);
+  assert.match(rows, /<small>2028<\/small>1 月/);
+  assert.match(rows, /data-month-target="2028-02" aria-pressed="true" aria-label="2028年二月，未记录"/);
+  assert.match(info, /29 天未记录/);
+  assert.match(info, /data-month-read="2028-02"/);
+  assert.match(intro, /2028 年 2 月没有记录/);
+  assert.doesNotMatch(rows + info, /NaN|Infinity/);
+  assert.doesNotMatch(info, /时段中位数|00:00|分钟时标记/);
+});
+
+test("draws individual overview rings at the triggered endpoints and diamonds at short intervals", () => {
+  const model = modelFor([
+    entry("2026-05-01", "23:00", "07:00"),
+    entry("2026-05-02", "23:45", "06:20"),
+    entry("2026-05-03", "23:00", "04:00"),
+    entry("2026-05-04", "01:30", "07:00"),
+    entry("2026-05-05", "23:30", "06:50"),
+  ]);
+  const render = () => view.renderOverviewMarks(core.buildCalendarTimeline(model.items), (i) => i * 10, (m) => m - 1380);
+  const before = structuredClone(model);
+  const marks = render();
+  assert.deepEqual(model, before);
+  assert.equal((marks.match(/class="overview-anomaly"/g) || []).length, 4);
+  assert.equal((marks.match(/class="overview-short"/g) || []).length, 2);
+  assert.match(marks, /data-mark="late-wake"[^>]*cx="0" cy="480"/);
+  assert.match(marks, /2026-05-01，离床 07:00，比当晚目标晚 40 分钟/);
+  assert.match(marks, /data-mark="late-bed"[^>]*cx="10" cy="45"/);
+  assert.match(marks, /data-mark="short-sleep"[^>]*d="M 20 146\.5 l /);
+  assert.match(marks, /data-mark="late-bed"[^>]*cx="30" cy="150"/);
+  assert.match(marks, /data-mark="late-wake"[^>]*cx="30" cy="480"/);
+  assert.match(marks, /data-mark="short-sleep"[^>]*d="M 30 311\.5 l /);
+  assert.doesNotMatch(marks, /2026-05-05/);
+  for (const item of model.items) {
+    item.targetReasonDetails = item.targetReasons;
+    item.targetReasons = item.targetReasons.map(() => "显示文字");
+  }
+  assert.equal(render(), marks);
+});
+
+test("centers a missing-day symbol at its calendar position and never creates a time mark for it", () => {
+  const model = modelFor([entry("2026-06-22"), entry("2026-06-24")]);
+  const days = core.buildCalendarTimeline(model.items);
+  const marks = view.renderOverviewMarks(days, (i) => i * 12, (m) => m / 60, 49);
+  assert.match(marks, /class="overview-missing" data-missing-date="2026-06-23" x="12" y="49"/);
+  assert.match(marks, /<title>2026-06-23，未记录<\/title>×/);
+  assert.doesNotMatch(marks, /circle|path/);
+  assert.equal(view.renderOverviewMarks([], () => 0, () => 0), "");
 });

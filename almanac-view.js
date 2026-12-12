@@ -181,6 +181,124 @@
     return ticks;
   }
 
+  // Describe the targets actually used by the recorded nights. A snapshot
+  // can override the settings history, even in the middle of a month.
+  function targetRuns(items, core) {
+    const runs = [];
+    for (const item of items) {
+      const target = item.appliedTarget;
+      if (!core.isValidTargetConfig(target)) continue;
+      const { targetBed, targetWake, driftThreshold } = target;
+      const rule = `${targetBed} → ${targetWake}，延后超过 ${Number(driftThreshold)} 分钟时标记`;
+      const last = runs.at(-1);
+      if (last && last.rule === rule) last.end = item.date;
+      else runs.push({ start: item.date, end: item.date, rule });
+    }
+    return runs;
+  }
+
+  function daySpan(start, end) {
+    const first = Number(start.slice(8));
+    const last = Number(end.slice(8));
+    return first === last ? `${first} 日` : `${first}—${last} 日`;
+  }
+
+  function comparisonIntro(months, spansYears) {
+    const recent = months.slice(-2);
+    const facts = recent.map(({ year, number, startDate, endDate, count, lateWakeCount }) => {
+      const month = `${spansYears ? year + " 年 " : ""}${number} 月`;
+      if (!count) return `${month}没有记录。`;
+      return `${month} ${daySpan(startDate, endDate)}，${count} 晚中有 ${lateWakeCount} 晚触发离床标记。`;
+    });
+    const rules = new Set(recent.flatMap((month) => month.runs.map((run) => run.rule)));
+    if (rules.size > 1) facts.push("期间的目标或阈值有变化，按各晚的设置判断。");
+    return facts.join("");
+  }
+
+  function renderMonthComparison(model, activeMonth, core) {
+    const months = modelMonths(model).map((month) => {
+      const days = monthDays(month);
+      const summary = core.summarizePeriod(days.map((day) => day.item), {
+        startDate: days[0]?.date,
+        endDate: days.at(-1)?.date,
+      });
+      return { ...monthParts(month), ...summary, runs: targetRuns(summary.items, core) };
+    });
+    if (!months.length) return { rows: "", info: "", intro: "记录第一晚后，这里会按月展示作息变化。" };
+
+    const spansYears = months[0].year !== months.at(-1).year;
+    const selected = months.find((month) => month.key === activeMonth) || months.at(-1);
+    const rows = months.map((month) => {
+      const { key, count, markedCount } = month;
+      const bed = count ? clock(month.medianBed) : "—";
+      const wake = count ? clock(month.medianWake) : "—";
+      const share = count ? number(markedCount * 100 / count) : "0";
+      const description = count
+        ? `就寝中位时刻 ${bed}，离床中位时刻 ${wake}，${count} 晚中 ${markedCount} 晚有标记`
+        : "未记录";
+      return `<button type="button" class="month-compare" data-month-target="${key}" aria-pressed="${month === selected}" aria-label="${month.label}，${description}">
+        <strong>${spansYears ? `<small>${month.year}</small>` : ""}${month.number} 月</strong>
+        <span class="sleep-text">${bed}</span><span class="wake-text">${wake}</span>
+        <span><span class="bar" aria-hidden="true"><i style="width:${share}%"></i></span>${count ? markedCount : "—"} / ${count}</span>
+      </button>`;
+    }).join("");
+
+    const { key, year, startDate, endDate, count, expectedDays, runs } = selected;
+    const range = !startDate ? key : startDate === endDate
+      ? startDate.replaceAll("-", ".")
+      : `${year}.${startDate.slice(5).replace("-", ".")} — ${endDate.slice(5).replace("-", ".")}`;
+    const metrics = [
+      ["就寝延后标记", `${selected.lateBedCount} 晚`],
+      ["离床延后标记", `${selected.lateWakeCount} 晚`],
+      ["记录时段不足 6 小时", `${selected.shortCount} 晚`],
+      ["时段中位数", count ? durationLabel(selected.medianDuration) : "—"],
+    ];
+    const targets = runs.map(({ start, end, rule }) =>
+      `<p class="chart-caption">${runs.length > 1 ? daySpan(start, end) + " " : ""}目标 ${escapeHtml(rule)}。</p>`,
+    ).join("");
+    const missing = expectedDays - count;
+    const info = `<div class="folio">${range}</div><h3>${selected.number} 月<small>已记录 ${count} 晚</small></h3>
+      ${count ? metrics.map(([name, value]) => `<p class="mini-info"><span>${name}</span><b>${value}</b></p>`).join("") : ""}
+      ${targets}
+      <p class="chart-caption">${missing ? `${missing} 天未记录。` : ""}${count ? "同一晚可以有多个标记原因。" : "本月没有可统计的夜晚。"}</p>
+      <button type="button" class="text-button" data-month-read="${key}">${count ? "查看逐晚记录" : "查看本月空缺"} ↘</button>`;
+    return { rows, info, intro: comparisonIntro(months, spansYears) };
+  }
+
+  function renderOverviewMarks(days, x, y, middleY) {
+    const marks = [];
+    days.forEach((day, index) => {
+      if (!day || !validDate(day.date)) return;
+      const cx = x(index);
+      if (!finite(cx)) return;
+      const { date, item } = day;
+      if (!item) {
+        const cy = middleY ?? y((DEFAULT_RANGE.min + DEFAULT_RANGE.max) / 2);
+        if (finite(cy)) marks.push(`<text class="overview-missing" data-missing-date="${date}" x="${number(cx)}" y="${number(cy)}" text-anchor="middle" dominant-baseline="central"><title>${date}，未记录</title>×</text>`);
+        return;
+      }
+      const reasons = item.targetReasonDetails ?? item.targetReasons ?? [];
+      if (!reasons.length) return;
+      const bedY = y(item.bedNorm);
+      const wakeY = y(item.wakeNorm);
+      if (!finite(bedY) || !finite(wakeY)) return;
+      const ring = (type, cy, name, time) => {
+        const reason = reasons.find((reason) => reason.type === type);
+        if (!reason) return;
+        const delta = finite(reason.minutes) ? `比当晚目标晚 ${reason.minutes} 分钟` : "触发延后标记";
+        const title = `${date}，${name} ${clock(time)}，${delta}`;
+        marks.push(`<circle class="overview-anomaly" data-mark="${type}" data-mark-date="${date}" cx="${number(cx)}" cy="${number(cy)}" r="3.5"><title>${title}</title></circle>`);
+      };
+      ring("late-bed", bedY, "就寝", item.bedNorm);
+      ring("late-wake", wakeY, "离床", item.wakeNorm);
+      if (reasons.some((reason) => reason.type === "short-sleep")) {
+        const cy = (bedY + wakeY) / 2;
+        marks.push(`<path class="overview-short" data-mark="short-sleep" data-mark-date="${date}" d="M ${number(cx)} ${number(cy - 3.5)} l 3.5 3.5 -3.5 3.5 -3.5 -3.5 Z"><title>${date}，记录时段不足 6 小时</title></path>`);
+      }
+    });
+    return marks.join("");
+  }
+
   function renderArchive(model, { selectedMonth = "", selectedDate = "" } = {}) {
     const months = modelMonths(model);
     const range = chartRange(model);
@@ -278,5 +396,5 @@
     </section>`;
   }
 
-  return { renderArchive, renderMonthSection, getTimePosition, formatMonth };
+  return { renderArchive, renderMonthSection, renderMonthComparison, renderOverviewMarks, getTimePosition, formatMonth };
 });

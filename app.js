@@ -25,6 +25,7 @@
   const trendCore = window.SleepTrendCore;
   const entryDetails = window.SleepEntryDetails;
   const almanacView = window.SleepAlmanacView;
+  const reviewView = window.SleepReviewView;
 
   if (!trendCore) {
     throw new Error("SleepTrendCore failed to load.");
@@ -61,11 +62,14 @@
     selectedDate: "",
     activeMonth: "",
     showHistory: false,
-    summaryDays: 28,
+    summaryDays: 7,
     showMedian: loadChartPreferences().showMedian !== false,
     followLatest: true,
   };
   const workspaceUi = { page: "journal", noticeTimer: 0 };
+  const reviewUi = { current: null, date: "", week: 0, markFilter: "marked", followLatest: true };
+  const ledgerUi = { monthCount: 1, matches: [] };
+  const readerUi = { source: "", date: "" };
   const cloudQueue = loadCloudQueue();
   const formDraftState = { entryDirty: false, settingsDirty: false };
 
@@ -128,6 +132,26 @@
     recordDialogTitle: $("#recordDialogTitle"),
     journalPage: $("#journalPage"),
     ledgerPage: $("#ledgerPage"),
+    archivePage: $("#archivePage"),
+    trendWorkspace: $("#trendWorkspace"),
+    journalTitle: $("#journalTitle"),
+    recentWorkspace: $("#recentWorkspace"),
+    reviewGraph: $("#reviewGraph"),
+    reviewDetail: $("#reviewDetail"),
+    reviewContext: $("#reviewContext"),
+    weekSteps: $("#weekSteps"),
+    readRecent: $("#readRecent"),
+    monthInfo: $("#monthInfo"),
+    monthRows: $("#monthRows"),
+    miniArchive: $("#miniArchive"),
+    readerDialog: $("#readerDialog"),
+    readerBody: $("#readerBody"),
+    marksDialog: $("#marksDialog"),
+    markFilters: $("#markFilters"),
+    reasonFilter: $("#reasonFilter"),
+    tagFilter: $("#tagFilter"),
+    ledgerScope: $("#ledgerScope"),
+    loadEntriesBtn: $("#loadEntriesBtn"),
     headerDate: $("#headerDate"),
     journalIntro: $("#journalIntro"),
     archiveTitle: $("#archiveTitle"),
@@ -142,7 +166,8 @@
   init();
 
   function init() {
-    if (!almanacView) throw new Error("SleepAlmanacView failed to load.");
+    if (!almanacView || !reviewView) throw new Error("Sleep journal views failed to load.");
+    els.tagFilter.innerHTML = '<option value="">全部标签</option>' + tags.map((tag) => `<option>${escapeHtml(tag)}</option>`).join("");
     ensureCloudElements();
     renderTags();
     hydrateForms();
@@ -152,15 +177,15 @@
     showPage("journal");
     render();
     initCloudSync();
-    if (window.lucide) {
-      window.lucide.createIcons();
-    } else {
-      window.addEventListener("load", () => window.lucide && window.lucide.createIcons());
-    }
   }
 
   function bindEvents() {
     els.form.addEventListener("submit", saveEntry);
+    els.form.addEventListener("input", () => {
+      els.entryMessage.hidden = true;
+      renderEntryTiming();
+    });
+    els.form.addEventListener("change", renderEntryTiming);
     els.resetFormBtn.addEventListener("click", () => {
       if (resetEntryForm()) renderRecordHeading();
     });
@@ -173,8 +198,27 @@
     document.querySelectorAll("[data-page-target]").forEach((button) => {
       button.addEventListener("click", () => showPage(button.dataset.pageTarget));
     });
+    let currentDay = todayString();
+    function refreshDay() {
+      if (document.hidden) return;
+      const today = todayString();
+      if (today === currentDay) return;
+      currentDay = today;
+      if (!formDraftState.entryDirty && !els.editingId.value) els.sleepDate.value = today;
+      renderEntryTiming();
+      const analysis = analyzeEntries();
+      renderStats(analysis);
+      renderAnomalies();
+    }
+    document.addEventListener("visibilitychange", refreshDay);
+    window.addEventListener("pageshow", refreshDay);
+    window.addEventListener("focus", refreshDay);
     document.querySelectorAll("[data-open-record]").forEach((button) => {
-      button.addEventListener("click", openRecordDialog);
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        refreshDay();
+        openTodayOrDraft();
+      });
     });
     document.querySelectorAll("[data-open-settings]").forEach((button) => {
       button.addEventListener("click", () => openDialog(els.settingsDialog));
@@ -182,7 +226,7 @@
     document.querySelectorAll("[data-close-dialog]").forEach((button) => {
       button.addEventListener("click", () => closeDialog(button.closest("dialog")));
     });
-    [els.recordDialog, els.settingsDialog].forEach((dialog) => {
+    [els.recordDialog, els.settingsDialog, els.readerDialog, els.marksDialog].forEach((dialog) => {
       dialog.addEventListener("click", (event) => {
         if (event.target !== dialog) return;
         const bounds = dialog.getBoundingClientRect();
@@ -198,8 +242,16 @@
       els.driftValue.textContent = `${Number(els.driftThreshold.value) || defaultSettings.driftThreshold} 分钟`;
     });
     els.clearAllBtn.addEventListener("click", clearAll);
-    els.exportCsvBtn.addEventListener("click", exportCsv);
-    els.exportJsonBtn.addEventListener("click", exportJson);
+    for (const [button, action] of [[els.exportCsvBtn, exportCsv], [els.exportJsonBtn, exportJson]]) {
+      button.addEventListener("click", () => {
+        action();
+        els.backupMenu.open = false;
+        els.backupMenu.querySelector("summary").focus();
+      });
+    }
+    document.addEventListener("click", (event) => {
+      if (els.backupMenu.open && !event.target.closest("#backupMenu")) els.backupMenu.open = false;
+    });
     els.importJsonInput.addEventListener("change", importJson);
     els.signInBtn.addEventListener("click", signInWithGoogle);
     els.signOutBtn.addEventListener("click", signOutCloud);
@@ -209,40 +261,61 @@
       const button = event.target.closest("[data-summary-days]");
       if (!button) return;
       trendUi.summaryDays = Number(button.dataset.summaryDays);
+      reviewUi.followLatest = true;
       const analysis = analyzeEntries();
       renderStats(analysis);
-      renderAnomalies(analysis);
+      renderAnomalies();
     });
     els.historyToggle.addEventListener("click", () => {
       trendUi.showHistory = !trendUi.showHistory;
       renderChart();
     });
-    els.entrySearch.addEventListener("input", () => renderEntries(analyzeEntries()));
-    els.recordTodayLink.addEventListener("click", (event) => {
-      event.preventDefault();
-      if (formDraftState.entryDirty || els.editingId.value) {
-        openRecordDialog();
-        return;
-      }
-      const todayEntry = state.entries.find((entry) => entry.date === todayString());
-      const opened = todayEntry ? editEntry(todayEntry) : resetEntryForm();
-      if (!opened) return;
-      openRecordDialog();
+    bindReviewEvents();
+    els.entrySearch.addEventListener("input", refilterLedger);
+    for (const field of [els.reasonFilter, els.tagFilter, els.ledgerScope]) field.addEventListener("change", refilterLedger);
+    els.entryList.addEventListener("click", handleLedgerClick);
+    els.loadEntriesBtn.addEventListener("click", () => {
+      ledgerUi.monthCount++;
+      renderLedgerRows({ append: true });
     });
     els.medianToggle.addEventListener("change", toggleMedian);
     els.monthJump.addEventListener("click", handleMonthJump);
+    els.monthRows.addEventListener("click", handleMonthJump);
+    els.miniArchive.addEventListener("toggle", () => {
+      if (els.miniArchive.open && trendUi.model) renderMonthJump(trendUi.model);
+    });
+    els.monthInfo.addEventListener("click", (event) => {
+      const key = event.target.closest("[data-month-read]")?.dataset.monthRead;
+      if (!key) return;
+      const section = $("#month-" + key);
+      section?.querySelector("[data-date]")?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "instant" : "smooth" });
+    });
     els.monthCharts.addEventListener("click", handleTrendClick);
     els.monthCharts.addEventListener("keydown", handleTrendKeydown);
     els.dayDetail.addEventListener("click", handleDetailAction);
-    window.addEventListener("resize", debounce(() => renderChart(), 120));
+    let width = window.innerWidth;
+    window.addEventListener("resize", debounce(() => {
+      if (width === window.innerWidth) return;
+      width = window.innerWidth;
+      if (workspaceUi.page === "journal") renderRecentGraph();
+      if (els.continuousOverview.open && trendUi.model) renderOverviewChart(trendUi.model);
+    }, 120));
     document.addEventListener("keydown", (event) => {
-      const inTrendWorkspace = event.target && event.target.closest && event.target.closest("#trendWorkspace");
-      if (event.key === "Escape" && trendUi.selectedDate && inTrendWorkspace) clearTrendSelection();
+      if (event.key !== "Escape" || !event.target.closest) return;
+      if (els.backupMenu.open) {
+        els.backupMenu.open = false;
+        els.backupMenu.querySelector("summary").focus();
+      } else if (trendUi.selectedDate && (event.target.closest("#monthCharts") || event.target.closest("#dayDetail"))) {
+        clearTrendSelection();
+      }
     });
   }
 
   function showPage(page) {
-    workspaceUi.page = page === "ledger" ? "ledger" : "journal";
+    workspaceUi.page = ["archive", "ledger"].includes(page) ? page : "journal";
+    els.trendWorkspace.hidden = workspaceUi.page === "ledger";
+    els.archivePage.hidden = workspaceUi.page !== "archive";
     els.journalPage.hidden = workspaceUi.page !== "journal";
     els.ledgerPage.hidden = workspaceUi.page !== "ledger";
     document.querySelectorAll("[data-page-target]").forEach((button) => {
@@ -252,7 +325,14 @@
       if (active) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     });
-    if (workspaceUi.page === "journal" && trendUi.model) renderChart();
+    if (trendUi.model) {
+      if (workspaceUi.page === "ledger") renderEntries(trendUi.model);
+      else if (workspaceUi.page === "archive") renderChart();
+      else {
+        renderRecentGraph();
+        if (els.continuousOverview.open) renderOverviewChart(trendUi.model);
+      }
+    }
     if (typeof window.scrollTo === "function") window.scrollTo({ top: 0, behavior: "instant" });
   }
 
@@ -277,9 +357,19 @@
     els.recordTodayLink.innerHTML = `${label} <span aria-hidden="true">↗</span>`;
   }
 
+  function openTodayOrDraft() {
+    if (formDraftState.entryDirty || els.editingId.value) return openRecordDialog();
+    const today = todayString();
+    const todayEntry = state.entries.find((entry) => entry.date === today);
+    if (todayEntry) return editEntry(todayEntry);
+    if (resetEntryForm()) openRecordDialog();
+  }
+
   function openRecordDialog() {
     renderRecordHeading();
+    renderEntryTiming();
     openDialog(els.recordDialog);
+    els.recordDialog.scrollTop = 0;
     els.sleepDate.focus({ preventScroll: true });
   }
 
@@ -341,6 +431,25 @@
       els.driftValue.textContent = `${state.settings.driftThreshold} 分钟`;
     }
     renderTargetHistory();
+    renderEntryTiming();
+  }
+
+  function renderEntryTiming() {
+    const bed = els.bedTime.value;
+    const wake = els.wakeTime.value;
+    const finalWake = els.finalWakeTime.value;
+    const valid = trendCore.isValidTimeString(bed) && trendCore.isValidTimeString(wake);
+    const minutes = valid ? trendCore.sleepDuration(bed, wake) : 0;
+    $("#bedFieldLabel").textContent = els.bedTimeKind.value === "asleep" ? "估计睡着" : els.bedTimeKind.value === "unspecified" ? "就寝时间" : "上床时间";
+    $("#dateHint").textContent = els.sleepDate.value === todayString()
+      ? "昨晚到今早的这一晚，记在今天。"
+      : "按离床当天的日期记录，跨过午夜也一样。";
+    $("#targetDefaultHint").hidden = Boolean(els.editingId.value) || bed !== state.settings.targetBed || wake !== state.settings.targetWake;
+    $("#entryDuration").textContent = minutes > 0 && minutes <= 1440
+      ? `记录时段 ${formatDurationLong(minutes)}，包含清醒时间。` : "请确认两个时间。";
+    const gap = valid && trendCore.isValidTimeString(finalWake)
+      ? (trendCore.timeToMinutes(wake) - trendCore.timeToMinutes(finalWake) + 1440) % 1440 : null;
+    $("#wakeGap").textContent = gap == null ? "" : gap <= minutes ? `醒来到离床 ${gap} 分钟` : "请确认醒来时刻在记录时段内。";
   }
 
   function renderTargetHistory() {
@@ -422,6 +531,8 @@
     }
 
     sortEntries();
+    reviewUi.date = date;
+    reviewUi.followLatest = date === state.entries.at(-1)?.date;
     trendUi.selectedDate = date;
     trendUi.activeMonth = date.slice(0, 7);
     trendUi.followLatest = date === state.entries.at(-1)?.date;
@@ -462,6 +573,7 @@
     }
     els.driftValue.textContent = `${state.settings.driftThreshold} 分钟`;
     renderTargetHistory();
+    renderEntryTiming();
     persistSettings();
     queueCloudSettings(state.settings);
     formDraftState.settingsDirty = false;
@@ -489,8 +601,8 @@
     hydrateEntryDetails();
     renderTags();
     formDraftState.entryDirty = false;
-    els.form.querySelector(".primary-button").innerHTML = '<i data-lucide="save"></i>保存记录';
-    window.lucide && window.lucide.createIcons();
+    renderEntryTiming();
+    els.form.querySelector(".primary-button").textContent = "保存记录";
     return true;
   }
 
@@ -499,50 +611,258 @@
     const analysis = analyzeEntries();
     renderStats(analysis);
     renderChart(analysis);
-    renderAnomalies(analysis);
-    renderEntries(analysis);
-  }
-
-  function recentSummary(analysis) {
-    return trendCore.getRecentSummary(analysis.items, { asOfDate: todayString(), windowDays: trendUi.summaryDays });
+    renderAnomalies();
+    if (workspaceUi.page === "ledger") renderEntries(analysis);
+    if (els.readerDialog.open) renderReader();
   }
 
   function renderStats(analysis) {
-    const summary = recentSummary(analysis);
-    const last = summary.lastAnomaly;
-    const lastInWindow = last && last.date >= summary.startDate;
-    els.trendTitle.textContent = summary.count
-      ? `最近 ${summary.expectedDays} 天，${summary.withinRuleCount} 晚在当日时间规则内`
-      : "从今天开始，认识自己的节律";
-    els.summaryText.textContent = summary.count
-      ? `${shortDate(summary.startDate)}—${shortDate(summary.endDate)} · 已记录 ${summary.count}/${summary.expectedDays} 晚。${lastInWindow ? `最近一次标记在 ${shortDate(last.date)}。` : "各晚均在当日时间规则内。"}`
-      : "记下就寝和离床时间，慢慢积累自己的日常。";
-    const wake = Number.isFinite(summary.averageWake) ? Math.round(summary.averageWake) % 1440 : null;
-    const cards = [
-      { label: "晚在当日时间规则内", value: summary.count ? `${summary.withinRuleCount}<span class="stat-denominator"> / ${summary.count}</span>` : "—" },
-      { label: "平均记录时段", value: summary.count ? formatDuration(summary.averageDuration) : "—" },
-      { label: "平均离床", value: wake == null ? "—" : `${String(Math.floor(wake / 60)).padStart(2, "0")}:${String(wake % 60).padStart(2, "0")}` },
-    ];
-    els.statsGrid.innerHTML = cards.map((card) => `<article class="stat-card"><strong>${card.value}</strong><span>${card.label}</span></article>`).join("");
-    els.periodSwitch.querySelectorAll("[data-summary-days]").forEach((button) => button.setAttribute("aria-pressed", String(Number(button.dataset.summaryDays) === trendUi.summaryDays)));
-    const first = analysis.items[0];
-    const start = first ? formatHistoryDate(first.date) : "";
-    els.journalIntro.textContent = first ? `从 ${start}开始，已经记下 ${analysis.items.length} 个夜晚。` : "记下每一晚的两端，让生活有迹可循。";
-    els.headerDate.textContent = new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric", weekday: "long" });
-    els.consecutiveSummary.textContent = summary.count ? `连续规则内 ${summary.consecutiveWithinRules} 晚 · 截至最新记录，缺日中断` : "今天，写下第一晚。";
+    const options = { asOfDate: todayString(), windowDays: trendUi.summaryDays };
+    const summary = trendCore.getRecentSummary(analysis.items, options);
+    const comparison = trendCore.getPeriodComparison(analysis.items, options);
+    const { current } = comparison;
+    const view = reviewView.summary(comparison);
+    reviewUi.current = current;
+    reviewUi.items = analysis.items;
+    if (reviewUi.followLatest || !current.items.some((entry) => entry.date === reviewUi.date)) {
+      reviewUi.date = current.endDate || "";
+      reviewUi.followLatest = true;
+    }
+    reviewUi.week = current.count ? reviewView.weekOf(current, reviewUi.date) : 0;
+    els.journalTitle.innerHTML = view.title;
+    els.journalIntro.textContent = view.intro;
+    els.summaryText.innerHTML = view.range || "个人作息档案";
+    els.statsGrid.innerHTML = view.stats;
+    els.statsGrid.hidden = !current.count;
+    els.periodSwitch.hidden = !current.count;
+    els.periodSwitch.querySelectorAll("[data-summary-days]").forEach((button) =>
+      button.setAttribute("aria-pressed", String(Number(button.dataset.summaryDays) === trendUi.summaryDays)));
+    els.recentWorkspace.hidden = !current.count;
+    $("#emptyReview").hidden = Boolean(current.count);
+    const streak = `连续 ${summary.consecutiveWithinRules} 晚未触发规则`;
+    els.consecutiveSummary.textContent = summary.count
+      ? `平均记录时段 ${formatDuration(summary.averageDuration)} · 平均离床 ${reviewView.clock(summary.averageWake)} · 规则内 ${summary.withinRuleCount}/${summary.count} 晚 · ${streak}。` : "";
+    const today = todayString();
+    const latestLabel = summary.latestDate && summary.latestDate.slice(0, 4) !== today.slice(0, 4)
+      ? summary.latestDate : shortDate(summary.latestDate || today);
+    els.headerDate.dateTime = today;
+    els.headerDate.textContent = new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" });
+    $("#headerLatest").textContent = summary.latestDate ? `最新 ${latestLabel}` : "";
     els.dataFreshness.textContent = summary.latestDate ? `最新记录 ${summary.latestDate} · 共 ${analysis.items.length} 晚` : "尚无记录";
     const coverage = [];
     if (summary.unrecordedSinceLatest) coverage.push(`截至昨天还有 ${summary.unrecordedSinceLatest} 天未见记录，请先刷新核对`);
     if (summary.missingDatesInWindow.length) coverage.push(`摘要期间缺 ${summary.missingDatesInWindow.length} 天：${summary.missingDatesInWindow.map(shortDate).join("、")}`);
     coverage.push(summary.todayRecorded ? "今天已记录" : "今天待记录");
     els.recordCoverage.textContent = coverage.join(" · ");
+    if (summary.unrecordedSinceLatest) {
+      els.journalIntro.textContent = `最近一条记录在 ${summary.latestDate}。以下比较截至该日，请先核对同步情况。`;
+    }
+    const thresholds = new Set(current.items.map((item) => item.appliedTarget.driftThreshold));
+    $("#thresholdLabel").textContent = thresholds.size === 1 ? `延后超 ${[...thresholds][0]} 分` : "延后标记";
+    $("#reviewBedLabel").textContent = reviewView.bedLabel(current.items);
+    $("#markCount").textContent = current.markedCount
+      ? `${current.markedCount} 晚有标记 · 就寝偏晚 ${current.lateBedCount} 晚，离床偏晚 ${current.lateWakeCount} 晚${current.shortCount ? `，时段不足 6h 的有 ${current.shortCount} 晚` : ""}` : "已记录的夜晚均在规则内";
+    $("#ledgerMarks").textContent = `近 ${trendUi.summaryDays} 天标记 · ${current.markedCount} ↗`;
+    els.reviewContext.innerHTML = reviewView.context(current);
+    els.reviewContext.hidden = !els.reviewContext.innerHTML;
+    renderRecentGraph();
     renderRecordAction();
   }
+
+  function renderRecentGraph() {
+    const { current, date, items } = reviewUi;
+    if (!current?.count) {
+      els.reviewGraph.innerHTML = "";
+      els.reviewDetail.innerHTML = "";
+      return;
+    }
+    const paged = current.expectedDays > 7 && window.innerWidth <= 1120;
+    const week = paged ? reviewUi.week : null;
+    const plot = reviewView.graph(current, { selectedDate: date, firstDate: items[0].date, week });
+    els.reviewGraph.classList.toggle("dense", plot.dense);
+    els.reviewGraph.innerHTML = plot.body;
+    els.weekSteps.hidden = !paged;
+    if (paged) {
+      $("#weekRange").textContent = `${shortDate(plot.dates[0])} — ${shortDate(plot.dates.at(-1))}　·　第 ${week + 1} 周`;
+      $('[data-week-step="-1"]').disabled = week === 0;
+      $('[data-week-step="1"]').disabled = week === 3;
+    }
+    const chosen = current.items.find((entry) => entry.date === date);
+    const visible = chosen && (!paged || plot.dates.includes(date));
+    els.readRecent.disabled = !visible;
+    els.readRecent.textContent = visible ? `${shortDate(date)}　${chosen.bedTime} — ${chosen.wakeTime}　　读这一晚 ↗` : "本周暂无记录";
+    els.reviewDetail.innerHTML = visible ? readingPage(chosen, current.items, false) : '<p class="muted">本周暂无记录。</p>';
+  }
+
+  function readingPage(item, list, modal) {
+    const index = list.findIndex((entry) => entry.date === item.date);
+    return reviewView.reading(item, {
+      page: reviewUi.items.findIndex((entry) => entry.date === item.date) + 1,
+      previous: index > 0, next: index + 1 < list.length, modal, extra: renderOptionalDetails(item),
+    });
+  }
+
+  function scrollNear(element) {
+    element?.scrollIntoView({ block: "nearest", behavior: prefersReducedMotion() ? "instant" : "smooth" });
+  }
+
+  function selectRecent(date, { read = true, focus = false } = {}) {
+    if (!reviewUi.current?.items.some((item) => item.date === date)) return;
+    reviewUi.date = date;
+    reviewUi.followLatest = false;
+    reviewUi.week = reviewView.weekOf(reviewUi.current, date);
+    renderRecentGraph();
+    const target = els.reviewGraph.querySelector(`[data-review-date="${date}"]`);
+    if (focus || (read && window.innerWidth <= 830)) target?.focus({ preventScroll: true });
+    if (read) {
+      if (window.innerWidth <= 830) openReader(date, "recent");
+      else scrollNear(els.reviewDetail);
+    }
+    if (els.continuousOverview.open && trendUi.model) renderOverviewChart(trendUi.model);
+  }
+
+  function readerItems() {
+    if (readerUi.source === "recent") return reviewUi.current.items;
+    if (readerUi.source === "ledger") return ledgerUi.matches;
+    return trendUi.model.items;
+  }
+
+  function renderReader() {
+    const list = readerItems();
+    const item = list.find((entry) => entry.date === readerUi.date);
+    if (!item) { closeDialog(els.readerDialog); return false; }
+    els.readerBody.innerHTML = readingPage(item, list, true);
+    els.readerDialog.scrollTop = 0;
+    return true;
+  }
+
+  function openReader(date, source) {
+    readerUi.date = date;
+    readerUi.source = source;
+    if (renderReader()) openDialog(els.readerDialog);
+  }
+
+  function stepReader(delta, modal) {
+    const list = modal ? readerItems() : reviewUi.current.items;
+    const from = modal ? readerUi.date : reviewUi.date;
+    const item = list[list.findIndex((entry) => entry.date === from) + delta];
+    if (!item) return;
+    if (!modal || readerUi.source === "recent") selectRecent(item.date, { read: false });
+    if (modal) {
+      readerUi.date = item.date;
+      renderReader();
+    }
+    const parent = modal ? els.readerBody : els.reviewDetail;
+    const button = parent.querySelector(`[data-read-step="${delta}"]:not(:disabled)`) || parent.querySelector("[data-read-step]:not(:disabled)");
+    button?.focus({ preventScroll: true });
+  }
+
+  function handleReadAction(event) {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const modal = Boolean(button.closest("#readerDialog"));
+    const data = button.dataset;
+    if (data.readerClose != null) closeDialog(els.readerDialog);
+    if (data.readStep) stepReader(Number(data.readStep), modal);
+    if (data.readEdit) {
+      const entry = state.entries.find((item) => item.date === data.readEdit);
+      if (entry && editEntry(entry) && modal) closeDialog(els.readerDialog);
+    }
+  }
+
+  function bindReviewEvents() {
+    els.reviewGraph.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-review-date]");
+      if (button) selectRecent(button.dataset.reviewDate, { focus: true });
+    });
+    els.reviewGraph.addEventListener("keydown", (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const button = event.target.closest("[data-review-date]");
+      if (!button) return;
+      const items = reviewUi.current.items;
+      const index = items.findIndex((item) => item.date === button.dataset.reviewDate);
+      const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: items.length - 1 }[event.key];
+      if (next == null) return;
+      event.preventDefault();
+      if (items[next]) selectRecent(items[next].date, { read: false, focus: true });
+    });
+    els.weekSteps.addEventListener("click", (event) => {
+      const delta = Number(event.target.closest("[data-week-step]")?.dataset.weekStep);
+      if (!delta) return;
+      reviewUi.week = clamp(reviewUi.week + delta, 0, 3);
+      const period = reviewUi.current;
+      const latest = period.items.filter((item) => reviewView.weekOf(period, item.date) === reviewUi.week).at(-1);
+      if (latest) selectRecent(latest.date, { read: false });
+      else renderRecentGraph();
+    });
+    els.readRecent.addEventListener("click", () => openReader(reviewUi.date, "recent"));
+    els.reviewDetail.addEventListener("click", handleReadAction);
+    els.readerBody.addEventListener("click", handleReadAction);
+    els.readerDialog.addEventListener("keydown", (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (["ArrowLeft", "ArrowRight"].includes(event.key)) {
+        event.preventDefault();
+        stepReader(event.key === "ArrowLeft" ? -1 : 1, true);
+      }
+    });
+    els.readerDialog.addEventListener("close", () => {
+      els.readerBody.innerHTML = "";
+      if (els.recordDialog.open) return;
+      if (readerUi.source === "recent" && workspaceUi.page === "journal") els.reviewGraph.querySelector(`[data-review-date="${reviewUi.date}"]`)?.focus({ preventScroll: true });
+      if (readerUi.source === "archive") els.monthCharts.querySelector(`[data-date="${trendUi.selectedDate}"]`)?.focus({ preventScroll: true });
+    });
+    els.reviewContext.addEventListener("click", (event) => {
+      const target = event.target.closest("button");
+      if (!target) return;
+      if (target.dataset.readDate) selectRecent(target.dataset.readDate);
+      if (target.dataset.contextTag) {
+        els.ledgerScope.value = String(trendUi.summaryDays);
+        els.tagFilter.value = target.dataset.contextTag;
+        els.reasonFilter.value = "";
+        els.entrySearch.value = "";
+        ledgerUi.monthCount = 1;
+        showPage("ledger");
+      }
+    });
+    document.querySelectorAll("[data-open-marks]").forEach((button) => {
+      button.addEventListener("click", () => {
+        reviewUi.markFilter = "marked";
+        renderAnomalies();
+        openDialog(els.marksDialog);
+        els.marksDialog.scrollTop = 0;
+      });
+    });
+    els.markFilters.addEventListener("click", (event) => {
+      const filter = event.target.closest("[data-mark-filter]")?.dataset.markFilter;
+      if (!filter) return;
+      reviewUi.markFilter = filter;
+      renderAnomalies();
+      els.markFilters.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+    });
+    els.anomalyList.addEventListener("click", (event) => {
+      const date = event.target.closest("[data-read-date]")?.dataset.readDate;
+      if (!date) return;
+      closeDialog(els.marksDialog);
+      if (workspaceUi.page === "journal") selectRecent(date);
+      else openReader(date, "recent");
+    });
+  }
+
 
   function renderChart(analysis = analyzeEntries()) {
     const model = buildTrendModel(analysis);
     trendUi.model = model;
     renderTrendHeader(model);
+    if (workspaceUi.page !== "archive") {
+      if (els.continuousOverview.open && workspaceUi.page === "journal") renderOverviewChart(model);
+      return;
+    }
+    const comparison = almanacView.renderMonthComparison(model, trendUi.activeMonth, trendCore);
+    els.monthRows.innerHTML = comparison.rows;
+    els.monthInfo.innerHTML = comparison.info;
+    $("#monthIntro").textContent = comparison.intro || "保存第一晚记录后，可以在这里逐月回看。";
+    $("#monthsLayout").hidden = !model.items.length;
+    els.miniArchive.hidden = !model.items.length;
 
     if (!model.items.length) {
       const width = Math.max(280, Math.round(els.chart.getBoundingClientRect().width || 720));
@@ -558,11 +878,10 @@
       return;
     }
 
-    renderOverviewChart(model);
+    if (els.continuousOverview.open) renderOverviewChart(model);
     renderMonthJump(model);
     renderMonthCharts(model);
     renderDayDetail(model);
-    window.lucide && window.lucide.createIcons();
   }
 
   function buildTrendModel(analysis) {
@@ -594,6 +913,7 @@
   }
 
   function renderTrendHeader(model) {
+    els.continuousOverview.hidden = !model.items.length;
     els.historyToggle.hidden = model.months.length < 2;
     els.historyToggle.setAttribute("aria-expanded", String(trendUi.showHistory));
     els.historyToggle.textContent = trendUi.showHistory ? "收起历史月份" : "展开全部月份";
@@ -605,7 +925,7 @@
     const first = model.items[0];
     const latest = model.items.at(-1);
     els.rangeLabel.textContent = `${first.date} → ${latest.date} · ${model.items.length} 晚`;
-    els.trendDescription.textContent = `全部历史共 ${model.items.length} 晚。蓝线表示就寝，珊瑚线表示离床，琥珀外环表示触发时间规则；背景为目标至延后阈值。点击月份查看，点击日期读备注。`;
+    els.trendDescription.textContent = `全部历史共 ${model.items.length} 晚。蓝线表示就寝，珊瑚线表示离床，圆环标出延后的时刻，菱形表示记录时段短于 6 小时，叉号表示缺记；背景为目标至延后阈值。点击月份查看，点击日期读备注。`;
   }
 
   function renderOverviewChart(model) {
@@ -624,25 +944,24 @@
     const wakeMedian = trendCore.makeContinuousPath(
       model.timeline.map((day, index) => (trendUi.showMedian && Number.isFinite(day.wakeMedian) ? [x(index), y(day.wakeMedian)] : null)),
     );
-    const maxMonthLabels = Math.max(2, Math.floor(plotWidth / 76));
-    const monthLabelStep = Math.max(1, Math.ceil(model.chronologicalMonths.length / maxMonthLabels));
+    // Reserve the two ends first. A month may cover just one day of the series.
     const spansYears = new Set(model.chronologicalMonths.map((month) => month.year)).size > 1;
-    const monthLabels = model.chronologicalMonths
-      .map((month, monthIndex) => {
-        if (monthIndex % monthLabelStep !== 0 && monthIndex !== model.chronologicalMonths.length - 1) return "";
-        const index = model.timeline.findIndex((day) => day.monthKey === month.key);
-        const label = spansYears && (month.month === 1 || monthIndex === 0) ? `${month.year}年${month.month}月` : `${month.month}月`;
-        return `<text class="overview-date-label" x="${x(index)}" y="${height - 6}" text-anchor="start">${label}</text>`;
-      })
-      .join("");
-    const anomalyMarks = model.timeline
-      .map((day, index) =>
-        day.item && day.item.targetReasons.length
-          ? `<circle class="overview-anomaly" cx="${x(index)}" cy="${y(day.item.bedNorm)}" r="3.5"></circle>`
-          : "",
-      )
-      .join("");
-    const selectedIndex = model.timeline.findIndex((day) => day.date === trendUi.selectedDate);
+    const labels = model.chronologicalMonths.map((month, index) => {
+      const label = spansYears && (month.month === 1 || index === 0) ? `${month.year}年${month.month}月` : `${month.month}月`;
+      const size = label.length > 3 ? 70 : 28;
+      const start = x(trendCore.dateToDayNumber(month.days[0].date) - trendCore.dateToDayNumber(model.timeline[0].date));
+      const left = Math.min(start, width - size - 2);
+      return { left, right: left + size, label };
+    });
+    let lastEdge = 0;
+    const monthLabels = labels.map(({ left, right, label }, index) => {
+      if (index > 0 && index < labels.length - 1 && (left < lastEdge + 16 || right > labels.at(-1).left - 16)) return "";
+      lastEdge = right;
+      return `<text class="overview-date-label" x="${left}" y="${height - 6}" text-anchor="start">${label}</text>`;
+    }).join("");
+    const anomalyMarks = almanacView.renderOverviewMarks(model.timeline, x, y, margin.top + plotHeight / 2);
+    const focusDate = workspaceUi.page === "journal" ? reviewUi.date : trendUi.selectedDate;
+    const selectedIndex = model.timeline.findIndex((day) => day.date === focusDate);
     const selectedMark =
       selectedIndex >= 0
         ? `<line class="overview-selection" x1="${x(selectedIndex)}" y1="${margin.top}" x2="${x(selectedIndex)}" y2="${height - margin.bottom}"></line>`
@@ -665,7 +984,7 @@
   }
 
   function renderMonthJump(model) {
-    els.monthJump.innerHTML = almanacView.renderArchive(model, { selectedMonth: trendUi.activeMonth, selectedDate: trendUi.selectedDate });
+    if (els.miniArchive.open) els.monthJump.innerHTML = almanacView.renderArchive(model, { selectedMonth: trendUi.activeMonth, selectedDate: trendUi.selectedDate });
     els.archiveTitle.textContent = `${model.chronologicalMonths.length} 个章节，${model.items.length} 晚`;
     const index = model.chronologicalMonths.findIndex((month) => month.key === trendUi.activeMonth);
     els.monthPreviousBtn.disabled = index <= 0;
@@ -786,7 +1105,7 @@
 
   function handleTrendClick(event) {
     const day = event.target.closest("[data-date]");
-    if (day) selectTrendDate(day.dataset.date);
+    if (day) selectTrendDate(day.dataset.date, { read: true });
   }
 
   function handleTrendKeydown(event) {
@@ -795,7 +1114,7 @@
     if (!day) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      selectTrendDate(day.dataset.date, { focus: true });
+      selectTrendDate(day.dataset.date, { focus: true, read: true });
     } else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
       event.preventDefault();
       const delta = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
@@ -812,6 +1131,10 @@
     trendUi.selectedDate = date;
     trendUi.activeMonth = date.slice(0, 7);
     renderChart();
+    if (options.read && window.innerWidth <= 700 && workspaceUi.page === "archive") {
+      openReader(date, "archive");
+      return;
+    }
     if (options.focus) {
       requestAnimationFrame(() => {
         const target = els.monthCharts.querySelector(`[data-date="${date}"]`);
@@ -860,7 +1183,7 @@
 
   function handleMonthJump(event) {
     const day = event.target.closest("[data-archive-date]");
-    if (day) { selectTrendDate(day.dataset.archiveDate); return; }
+    if (day) { selectTrendDate(day.dataset.archiveDate, { read: true }); return; }
     const button = event.target.closest("[data-month-target]");
     if (!button) return;
     trendUi.followLatest = false;
@@ -869,17 +1192,15 @@
     const latest = month && month.days.filter((candidate) => candidate.item).at(-1);
     trendUi.selectedDate = latest ? latest.date : "";
     renderChart();
+    const container = event.currentTarget || els.monthRows;
+    container.querySelector(`[data-month-target="${trendUi.activeMonth}"]`)?.focus({ preventScroll: true });
+    if (window.innerWidth <= 830) scrollNear(els.monthInfo);
   }
 
   function toggleMedian() {
     trendUi.showMedian = els.medianToggle.checked;
     localStorage.setItem(CHART_PREFS_KEY, JSON.stringify({ showMedian: trendUi.showMedian }));
-    renderChart();
-  }
-
-  function trendDayAriaLabel(item) {
-    const stateLabel = item.targetReasons.length ? `，偏离：${item.targetReasons.join("、")}` : "，未触发时间规则";
-    return `${formatDate(item.date)}，${entryDetails.bedtimeLabel(item)} ${item.bedTime}，起床 ${item.wakeTime}，记录时段 ${formatDurationLong(item.duration)}${stateLabel}`;
+    if (trendUi.model) renderOverviewChart(trendUi.model);
   }
 
   function formatDurationLong(minutes) {
@@ -893,30 +1214,12 @@
     return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
-  function renderAnomalies(analysis) {
-    const summary = recentSummary(analysis);
-    const anomalies = analysis.items.filter((item) => item.targetReasons.length && item.date >= summary.startDate && item.date <= summary.endDate).reverse();
-    if (!anomalies.length) {
-      els.anomalyList.innerHTML = summary.count
-        ? '<p class="muted">所选摘要期间，已记录的夜晚均未触发时间规则。时间规则不代表睡眠质量。</p>'
-        : '<p class="muted">记录后会在这里展示近期触发时间规则的夜晚。</p>';
-      return;
-    }
-
-    els.anomalyList.innerHTML = anomalies
-      .map(
-        (item) => `
-          <article class="anomaly-item">
-            <p class="item-title">${formatDate(item.date)}</p>
-            <p class="item-meta">${entryDetails.bedtimeLabel(item)} ${item.bedTime} · 起床 ${item.wakeTime} · 记录 ${formatDuration(item.duration)}</p>
-            <div class="reason-list">
-              ${item.targetReasons.map((reason) => `<span class="reason-pill">${escapeHtml(reason)}</span>`).join("")}
-            </div>
-            ${renderEntryNote(item.note)}
-          </article>
-        `,
-      )
-      .join("");
+  function renderAnomalies() {
+    const period = reviewUi.current;
+    if (!period) return;
+    $("#marksTitle").textContent = `近 ${trendUi.summaryDays} 天的标记`;
+    els.markFilters.innerHTML = reviewView.filters(period, reviewUi.markFilter);
+    els.anomalyList.innerHTML = reviewView.markList(period, reviewUi.markFilter);
   }
 
   function renderEntryNote(note) {
@@ -925,54 +1228,87 @@
     return `<details class="entry-note"><summary>${escapeHtml(note.slice(0, 72))}… <span>展开</span></summary><p class="note-text">${escapeHtml(note)}</p></details>`;
   }
 
-  function renderEntries(analysis) {
-    if (!analysis.items.length) {
-      els.entryList.innerHTML = '<p class="muted">暂无记录。</p>';
-      return;
-    }
+  function refilterLedger() {
+    ledgerUi.monthCount = 1;
+    renderEntries(trendUi.model);
+  }
 
+  function renderEntries(analysis) {
     const query = els.entrySearch.value.trim().toLocaleLowerCase();
-    const results = analysis.items.filter((item) => !query || [item.date, shortDate(item.date), item.note, ...item.tags].join(" ").toLocaleLowerCase().includes(query));
+    const scope = Number(els.ledgerScope.value);
+    const items = scope ? trendCore.getPeriodComparison(analysis.items, {
+      asOfDate: todayString(), windowDays: scope,
+    }).current.items : analysis.items;
+    ledgerUi.matches = items.filter((item) =>
+      (!els.tagFilter.value || item.tags.includes(els.tagFilter.value)) &&
+      reviewView.matchesReason(item, els.reasonFilter.value) &&
+      (!query || [item.date, shortDate(item.date), item.note, ...item.tags].join(" ").toLocaleLowerCase().includes(query)));
+    renderLedgerRows();
+  }
+
+  function renderLedgerRows({ append = false } = {}) {
+    const results = ledgerUi.matches;
+    const months = [...new Set(results.map((item) => item.date.slice(0, 7)))].reverse();
+    const visible = new Set(months.slice(0, ledgerUi.monthCount));
+    const rows = results.filter((item) => visible.has(item.date.slice(0, 7))).reverse();
+    $("#entryCount").textContent = rows.length < results.length ? `显示 ${rows.length} / ${results.length} 晚` : `共 ${results.length} 晚`;
+    els.loadEntriesBtn.hidden = rows.length === results.length;
+    els.loadEntriesBtn.textContent = `继续查看 ${months[ledgerUi.monthCount] || ""} 的记录`;
     if (!results.length) {
-      els.entryList.innerHTML = '<p class="muted">没有匹配的记录，请换个日期、备注关键词或标签。</p>';
+      els.entryList.innerHTML = state.entries.length
+        ? '<p class="muted">没有匹配的记录。请调整筛选条件或搜索词。</p>'
+        : '<p class="muted">暂无记录。</p>';
       return;
     }
-    els.entryList.innerHTML = results
-      .slice()
-      .reverse()
+    const previousCount = append ? els.entryList.childElementCount : 0;
+    const markup = rows.slice(previousCount)
       .map(
         (item) => `
           <article class="entry-item">
             <div class="item-row">
               <div>
-                <p class="item-title">${formatDate(item.date)}</p>
-                <p class="item-meta">${entryDetails.bedtimeLabel(item)} ${item.bedTime} · 起床 ${item.wakeTime} · 记录 ${formatDuration(item.duration)}</p>
+                <p class="item-title"><button class="ledger-read" type="button" data-read-date="${item.date}">${item.date.slice(0, 4)}年${formatDate(item.date)} ↗</button></p>
+                <p class="item-meta">${entryDetails.bedtimeLabel(item)} ${item.bedTime} · 离床 ${item.wakeTime} · 记录 ${formatDuration(item.duration)}</p>
               </div>
               <div class="entry-actions">
                 <button class="mini-button" type="button" data-action="edit" data-id="${escapeHtml(item.id)}" title="编辑" aria-label="编辑">
-                  <i data-lucide="pencil" aria-hidden="true"></i>编辑
+                  编辑
                 </button>
                 <button class="mini-button delete" type="button" data-action="delete" data-id="${escapeHtml(item.id)}" title="删除" aria-label="删除">
-                  <i data-lucide="trash-2" aria-hidden="true"></i>删除
+                  删除
                 </button>
               </div>
             </div>
-            ${item.tags.length ? `<div class="reason-list">${item.tags.map((tag) => `<span class="reason-pill">${escapeHtml(tag)}</span>`).join("")}</div>` : ""}
+            ${item.targetReasons.length ? `<div class="reason-list">${item.targetReasons.map((reason) => `<span class="reason-pill">${escapeHtml(reason)}</span>`).join("")}</div>` : ""}
+            ${item.tags.length ? `<div class="tag-row">${item.tags.map((tag) => `<button type="button" data-ledger-tag="${escapeHtml(tag)}" aria-pressed="${els.tagFilter.value === tag}">${escapeHtml(tag)}</button>`).join("")}</div>` : ""}
             ${renderEntryNote(item.note)}
           </article>
         `,
       )
       .join("");
+    if (append) {
+      els.entryList.insertAdjacentHTML("beforeend", markup);
+      els.entryList.children[previousCount]?.querySelector(".ledger-read")?.focus({ preventScroll: true });
+    } else {
+      els.entryList.innerHTML = markup;
+    }
+  }
 
-    els.entryList.querySelectorAll("button[data-action]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const entry = state.entries.find((item) => item.id === button.dataset.id);
-        if (!entry) return;
-        if (button.dataset.action === "edit") editEntry(entry);
-        if (button.dataset.action === "delete") deleteEntry(entry.id);
-      });
-    });
-    window.lucide && window.lucide.createIcons();
+  function handleLedgerClick(event) {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const { readDate, ledgerTag, id, action } = button.dataset;
+    if (readDate) return openReader(readDate, "ledger");
+    if (ledgerTag) {
+      els.tagFilter.value = ledgerTag === els.tagFilter.value ? "" : ledgerTag;
+      refilterLedger();
+      els.tagFilter.focus();
+      return;
+    }
+    const entry = state.entries.find((item) => item.id === id);
+    if (!entry) return;
+    if (action === "edit") editEntry(entry);
+    if (action === "delete") deleteEntry(entry.id);
   }
 
   function editEntry(entry) {
@@ -985,18 +1321,21 @@
     hydrateEntryDetails(entry);
     renderTags(entry.tags || []);
     formDraftState.entryDirty = false;
-    els.form.querySelector(".primary-button").innerHTML = '<i data-lucide="save"></i>更新记录';
-    window.lucide && window.lucide.createIcons();
+    els.form.querySelector(".primary-button").textContent = "更新记录";
     openRecordDialog();
     return true;
   }
 
   function deleteEntry(id) {
     const entry = state.entries.find((item) => item.id === id);
-    if (!entry || !confirm(`删除 ${formatDate(entry.date)} 的记录？`)) return;
+    if (!entry) return;
+    const editing = els.editingId.value === id;
+    const warning = editing && formDraftState.entryDirty ? "这晚未保存的修改也会一并删除。" : "";
+    if (!confirm(`删除 ${formatDate(entry.date)} 的记录？${warning}`)) return;
     state.entries = state.entries.filter((item) => item.id !== id);
     persistEntries();
     queueCloudDelete(id);
+    if (editing) resetEntryForm({ force: true });
     render();
   }
 
@@ -1293,7 +1632,6 @@
       els.signOutBtn.hidden = !syncState.ready;
       els.syncNowBtn.hidden = !syncState.ready;
     }
-    window.lucide && window.lucide.createIcons();
   }
 
   function updateTrendSourceStatus(status = "local") {
@@ -1305,16 +1643,11 @@
     const syncedAt = syncState.lastSyncAt
       ? new Date(syncState.lastSyncAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
       : "";
-    const icon = {
-      checking: "refresh-cw",
-      error: "cloud-off",
-      local: "database",
-      synced: "cloud-check",
-    }[status] || "database";
     let label = "本地缓存";
 
     if (status === "checking") label = pendingCount ? `正在同步 · ${pendingCount} 项待处理` : "正在读取云端";
     if (status === "error") label = pendingCount ? `同步异常 · ${pendingCount} 项待处理` : "云端读取异常";
+    if (status === "local" && syncState.configured && !syncState.user) label = "本机记录 · 登录同步";
     if (status === "local" && pendingCount) label = `本地缓存 · ${pendingCount} 项待同步`;
     if (status === "local" && !syncState.configured) label = "本地保存 · 未启用云同步";
     if (status === "synced") {
@@ -1322,8 +1655,7 @@
     }
 
     els.trendSourceStatus.dataset.status = status;
-    els.trendSourceStatus.innerHTML = `<i data-lucide="${icon}"></i><span>${escapeHtml(label)}</span>`;
-    window.lucide && window.lucide.createIcons();
+    els.trendSourceStatus.textContent = label;
   }
 
   function cloudUserLabel(user) {
@@ -1374,8 +1706,8 @@
   }
 
   function formatTargetReason(reason) {
-    if (reason.type === "late-bed") return `晚睡 ${formatDelta(reason.minutes)}`;
-    if (reason.type === "late-wake") return `晚起 ${formatDelta(reason.minutes)}`;
+    if (reason.type === "late-bed") return `就寝延后 ${formatDelta(reason.minutes)}`;
+    if (reason.type === "late-wake") return `离床延后 ${formatDelta(reason.minutes)}`;
     if (reason.type === "short-sleep") return "记录时段不足 6 小时";
     return "偏离目标";
   }

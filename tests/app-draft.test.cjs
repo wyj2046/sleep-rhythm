@@ -22,7 +22,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 // Startup and view markup are isolated, while real model building, dialog,
 // navigation, validation and synchronization code remain under test. No Firebase
 // request, authentication, real browser storage or almanac renderer is needed.
-function harness(entries = []) {
+function harness(entries = [], today = "") {
   const stored = new Map([[ENTRY_KEY, JSON.stringify(entries)], [SETTINGS_KEY, JSON.stringify(target())]]);
   const elements = new Map();
   const documentListeners = new Map();
@@ -30,8 +30,13 @@ function harness(entries = []) {
     tags: [], confirms: [], confirmResult: true, renders: 0, chartRenders: 0,
     cloudEntries: entries, cloudSettings: target("22:45", "06:10"),
     animationFrames: [], scrolls: [], dialogOpens: [], dialogCloses: [],
-    activeElement: null, renderedDates: new Set(),
+    activeElement: null, renderedDates: new Set(), today,
   };
+  class TestDate extends Date {
+    constructor(...args) {
+      super(...(args.length || !fixture.today ? args : [`${fixture.today}T12:00:00`]));
+    }
+  }
   fixture.writeBatch = () => {
     const operations = [];
     return {
@@ -130,12 +135,13 @@ function harness(entries = []) {
     }
     return elements.get(selector);
   }
-  const pageButtons = ["journal", "ledger"].map((page) => {
+  const pageButtons = ["journal", "ledger", "archive"].map((page) => {
     const button = element(`[data-page-target="${page}"]`);
     button.dataset.pageTarget = page;
     return button;
   });
   const recordButton = element("[data-open-record]");
+  const recordButtons = [recordButton, element(".ledger-create"), element(".record-link")];
   const settingsButton = element("[data-open-settings]");
   const closeButtons = ["record", "settings"].map((kind) => {
     const button = element(`#${kind}Dialog [data-close-dialog]`);
@@ -153,7 +159,7 @@ function harness(entries = []) {
   const querySelectorAll = (selector) => {
     if (selector === 'input[name="tags"]:checked') return fixture.tags.map((value) => ({ value }));
     if (selector === "[data-page-target]") return pageButtons;
-    if (selector === "[data-open-record]") return [recordButton];
+    if (selector === "[data-open-record]") return recordButtons;
     if (selector === "[data-open-settings]") return [settingsButton];
     if (selector === "[data-close-dialog]") return closeButtons;
     return [];
@@ -162,7 +168,8 @@ function harness(entries = []) {
   const context = {
     window: {
       location: { hash: "" }, SleepTrendCore: core, SleepEntryDetails: entryDetails,
-      addEventListener() {}, crypto: { randomUUID: () => "generated-id" }, requestAnimationFrame,
+      SleepReviewView: require("../review-view.js"), SleepAlmanacView: require("../almanac-view.js"),
+      addEventListener: element("window").addEventListener, crypto: { randomUUID: () => "generated-id" }, requestAnimationFrame,
       scrollTo(options) { fixture.scrolls.push({ selector: "window", options }); },
     },
     document: {
@@ -173,7 +180,7 @@ function harness(entries = []) {
     localStorage: { getItem: (key) => stored.get(key) || null, setItem: (key, value) => stored.set(key, value) },
     confirm(message) { fixture.confirms.push(message); return fixture.confirmResult; },
     alert(message) { throw new Error(`Unexpected alert: ${message}`); },
-    console, Date, setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame, __fixture: fixture,
+    console, Date: TestDate, setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame, __fixture: fixture,
   };
   let source = fs.readFileSync(path.join(__dirname, "../app.js"), "utf8");
   assert.match(source, /^  init\(\);$/m, "test harness must disable startup");
@@ -198,7 +205,7 @@ function harness(entries = []) {
       writeBatch: __fixture.writeBatch,
     } };
     globalThis.appTest = { els, state, cloudQueue, formDraftState, trendUi, workspaceUi, bindEvents, hydrateForms,
-      saveEntry, saveSettings, resetEntryForm, editEntry, loadCloudData, normalizeEntryForSave, flushCloudQueue,
+      saveEntry, saveSettings, resetEntryForm, editEntry, deleteEntry, loadCloudData, normalizeEntryForSave, flushCloudQueue,
       openRecordDialog, openDialog, closeDialog, renderRecordHeading, renderRecordAction, showPage,
       handleTrendKeydown, selectTrendDate, clearTrendSelection, buildTrendModel, analyzeEntries, renderChart };
   })();`);
@@ -209,7 +216,7 @@ function harness(entries = []) {
   app.renderChart();
   const day = (date) => app.els.monthCharts.querySelector(`[data-date="${date}"]`);
   return {
-    ...app, fixture, stored, element, pageButtons, recordButton, settingsButton, closeButtons, day,
+    ...app, fixture, stored, element, pageButtons, recordButton, recordButtons, settingsButton, closeButtons, day,
     submit: { preventDefault() {} }, refresh: () => app.loadCloudData({ flushPending: false }),
     flushAnimationFrames() { while (fixture.animationFrames.length) fixture.animationFrames.shift()(0); },
     dispatchDocument(name, targetElement, properties = {}) {
@@ -403,6 +410,97 @@ function entryDraft(h) {
     tags: plain(h.fixture.tags), dirty: h.formDraftState.entryDirty,
   };
 }
+
+test("all three record actions use today's date even if a tab stayed open overnight", () => {
+  const yesterday = record("old", "2026-12-31");
+  for (let i = 0; i < 3; i++) {
+    const h = harness([yesterday], yesterday.date);
+    h.fixture.today = "2027-01-01";
+    const click = h.recordButtons[i].dispatch("click");
+    assert.equal(click.defaultPrevented, true);
+    assert.deepEqual(h.fixture.dialogOpens, ["#recordDialog"]);
+    assert.equal(h.els.sleepDate.value, h.fixture.today);
+    assert.equal(h.els.editingId.value, "");
+    h.saveEntry(h.submit);
+    assert.deepEqual(plain(h.state.entries.map((item) => item.date)), [yesterday.date, h.fixture.today]);
+    assert.equal(h.fixture.confirms.length, 0);
+  }
+});
+
+test("all three record actions edit today's saved night instead of offering a blank replacement", () => {
+  const today = { ...record("saved", "2027-01-01"), awakeMinutes: 0 };
+  for (let i = 0; i < 3; i++) {
+    const h = harness([today], today.date);
+    h.recordButtons[i].dispatch("click");
+    assert.deepEqual(h.fixture.dialogOpens, ["#recordDialog"]);
+    assert.equal(h.els.editingId.value, today.id);
+    assert.equal(h.els.note.value, today.note);
+    assert.equal(h.els.awakeMinutes.value, 0);
+    assert.deepEqual(plain(h.fixture.tags), today.tags);
+    assert.equal(h.cloudQueue.operations.length, 0);
+  }
+});
+
+test("resuming a tab refreshes the day once without changing drafts or an open historical edit", () => {
+  const old = record("old", "2026-12-31");
+  for (const mode of ["pristine", "draft", "editing"]) {
+    const h = harness([old], old.date);
+    if (mode === "editing") h.editEntry(h.state.entries[0]);
+    if (mode === "draft") {
+      h.els.note.value = "还有几句话没写完";
+      h.els.form.dispatch("input", h.els.note);
+    }
+    const before = entryDraft(h);
+    h.fixture.today = "2027-01-01";
+    h.dispatchDocument("visibilitychange");
+    if (mode === "pristine") {
+      assert.equal(h.els.sleepDate.value, h.fixture.today);
+      assert.match(h.els.recordTodayLink.innerHTML, /记下昨夜/);
+    } else {
+      assert.deepEqual(entryDraft(h), before);
+    }
+    assert.match(h.els.headerDate.textContent, /2027年1月1日/);
+    h.els.headerDate.textContent = "unchanged";
+    h.element("window").dispatch("focus");
+    h.element("window").dispatch("pageshow");
+    assert.equal(h.els.headerDate.textContent, "unchanged");
+    assert.equal(h.cloudQueue.operations.length, 0);
+  }
+});
+
+test("deleting a saved night clears its closed edit only after confirmation", () => {
+  for (const dirty of [false, true]) {
+    const old = record("old", "2026-12-30");
+    const other = record("other", "2026-12-31");
+    const h = harness([old, other], "2027-01-01");
+    h.editEntry(h.state.entries[0]);
+    if (dirty) {
+      h.els.note.value = "未保存";
+      h.els.form.dispatch("input", h.els.note);
+    }
+    h.closeDialog(h.els.recordDialog);
+    const draft = entryDraft(h);
+    h.deleteEntry(other.id);
+    assert.deepEqual(entryDraft(h), draft);
+    h.fixture.confirmResult = false;
+    h.deleteEntry(old.id);
+    assert.deepEqual(entryDraft(h), draft);
+    assert.equal(h.state.entries.length, 1);
+    if (dirty) assert.match(h.fixture.confirms.at(-1), /未保存/);
+    h.fixture.confirmResult = true;
+    h.deleteEntry(old.id);
+    assert.equal(h.fixture.confirms.length, 3);
+    assert.equal(h.formDraftState.entryDirty, false);
+    assert.equal(h.els.editingId.value, "");
+    assert.match(h.els.recordTodayLink.innerHTML, /记下昨夜/);
+    h.els.recordTodayLink.dispatch("click");
+    assert.equal(h.els.note.value, "");
+    assert.equal(h.els.sleepDate.value, h.fixture.today);
+    h.saveEntry(h.submit);
+    assert.deepEqual(plain(h.state.entries.map((item) => item.date)), [h.fixture.today]);
+    assert.deepEqual(plain(h.cloudQueue.operations.map((op) => op.type)), ["delete", "delete", "upsert"]);
+  }
+});
 
 test("closing a record dialog by close action, button, Escape or backdrop retains its whole draft", () => {
   const h = harness();
@@ -670,4 +768,63 @@ test("manually clearing the default latest selection survives rerenders, navigat
   assert.equal(await h.refresh(), true);
   assert.equal(h.trendUi.selectedDate, "");
   assert.equal(h.buildTrendModel(h.analyzeEntries()).selectedItem, null);
+});
+
+test("the date hint follows a historical edit and the live interval clears after invalid input is fixed", () => {
+  const h = harness([record("older", "2026-10-15")], "2026-10-20");
+  h.editEntry(h.state.entries[0]);
+  assert.doesNotMatch(h.element("#dateHint").textContent, /今天/);
+  h.els.bedTime.value = "23:40";
+  h.els.wakeTime.value = "07:05";
+  h.els.finalWakeTime.value = "07:20";
+  h.els.form.dispatch("input", h.els.finalWakeTime);
+  assert.match(h.element("#entryDuration").textContent, /7小时25分钟/);
+  assert.match(h.element("#wakeGap").textContent, /请确认/);
+  h.els.form.dispatch("submit");
+  assert.equal(h.els.entryMessage.hidden, false);
+  h.els.finalWakeTime.value = "06:45";
+  h.els.form.dispatch("input", h.els.finalWakeTime);
+  assert.equal(h.els.entryMessage.hidden, true);
+  assert.match(h.element("#wakeGap").textContent, /20 分钟/);
+  h.els.finalWakeTime.value = "23:55";
+  h.els.form.dispatch("input", h.els.finalWakeTime);
+  assert.match(h.element("#wakeGap").textContent, /430 分钟/);
+  h.els.finalWakeTime.value = "";
+  h.els.form.dispatch("input", h.els.finalWakeTime);
+  assert.equal(h.element("#wakeGap").textContent, "");
+});
+
+test("the ledger searches across unloaded months, intersecting scope, tag and reason", () => {
+  const h = harness([
+    { ...record("first", "2026-09-01"), note: "旧书" },
+    record("middle", "2026-10-13", "22:55", "07:20"),
+    { ...record("last", "2026-10-16", "23:00", "07:20"), tags: ["工作"] },
+  ], "2026-10-16");
+  assert.equal(h.els.entryList.innerHTML || "", "");
+  h.showPage("ledger");
+  assert.match(h.element("#entryCount").textContent, /2 \/ 3/);
+  assert.doesNotMatch(h.els.entryList.innerHTML, /旧书/);
+  h.els.entrySearch.value = "旧书";
+  h.els.entrySearch.dispatch("input");
+  assert.match(h.els.entryList.innerHTML, /旧书/);
+  h.els.ledgerScope.value = "7";
+  h.els.ledgerScope.dispatch("change");
+  assert.match(h.els.entryList.innerHTML, /没有匹配/);
+  h.els.entrySearch.value = "";
+  h.els.tagFilter.value = "运动";
+  h.els.reasonFilter.value = "late-wake";
+  h.els.reasonFilter.dispatch("change");
+  assert.match(h.els.entryList.innerHTML, /data-read-date="2026-10-13"/);
+  assert.doesNotMatch(h.els.entryList.innerHTML, /2026-10-16/);
+  h.els.reasonFilter.value = "late-bed";
+  h.els.reasonFilter.dispatch("change");
+  assert.match(h.els.entryList.innerHTML, /没有匹配/);
+});
+
+test("Escape in recent review does not clear the selected archive date", () => {
+  const h = harness(navigationRecords());
+  const date = h.trendUi.selectedDate;
+  h.els.reviewGraph.parentElement = h.els.trendWorkspace;
+  h.dispatchDocument("keydown", h.els.reviewGraph, { key: "Escape" });
+  assert.equal(h.trendUi.selectedDate, date);
 });

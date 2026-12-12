@@ -7,12 +7,13 @@
     <meta name="theme-color" content="#f3f0e7" />
     <meta name="description" content="记下每一晚的时刻与生活，慢慢看见自己的日常节律。" />
     <title>晨昏记 · 日常的页码</title>
-    <link rel="stylesheet" href="./styles.css?v=20261015-almanac" />
-    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
-    <script src="./trend-core.js?v=20261015-almanac" defer></script>
-    <script src="./entry-details.js?v=20261015-almanac" defer></script>
-    <script src="./almanac-view.js?v=20261015-almanac" defer></script>
-    <script src="./app.js?v=20261015-almanac" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=20261212-review" />
+    <link rel="stylesheet" href="./review.css?v=20261212-review" />
+    <script src="./trend-core.js?v=20261212-review" defer></script>
+    <script src="./entry-details.js?v=20261212-review" defer></script>
+    <script src="./almanac-view.js?v=20261212-review" defer></script>
+    <script src="./review-view.js?v=20261212-review" defer></script>
+    <script src="./app.js?v=20261212-review" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#mainContent">跳至正文</a>
@@ -22,13 +23,16 @@
           <strong>晨昏记</strong><span>DAWN<br />&amp; DUSK</span>
         </button>
         <nav class="primary-nav" aria-label="主导航">
-          <button type="button" data-open-record>记录</button>
-          <button type="button" data-page-target="journal" class="is-active" aria-current="page">趋势</button>
+          <button type="button" data-page-target="journal" class="is-active" aria-current="page">近期回看</button>
+          <button type="button" data-page-target="archive">月份对照</button>
           <button type="button" data-page-target="ledger">记录簿</button>
           <button type="button" data-open-settings>目标</button>
         </nav>
         <div class="header-actions topbar-actions">
-          <time class="dateline" id="headerDate" aria-label="今天"></time>
+          <div class="header-meta">
+            <span class="dateline"><time id="headerDate"></time><span id="headerLatest"></span></span>
+            <button type="button" class="trend-source" id="trendSourceStatus" data-open-settings data-status="checking">正在读取数据</button>
+          </div>
           <a class="record-link primary-button" href="#entryForm" data-open-record>记下昨夜 <span class="arrow" aria-hidden="true">↗</span></a>
           <details class="backup-menu" id="backupMenu">
             <summary aria-label="打开备份菜单">备份 <span aria-hidden="true">⌄</span></summary>
@@ -43,36 +47,73 @@
       </header>
 
       <main id="mainContent" class="layout">
-        <div id="journalPage" class="page-view">
-          <section class="workspace" id="trendWorkspace" aria-label="个人作息档案">
-            <section class="recap-panel" aria-labelledby="journalTitle">
-              <div class="journal-opening">
-                <p class="eyebrow">个人作息档案</p>
-                <h1 id="journalTitle">日常，有它的页码。</h1>
-                <p class="journal-intro" id="journalIntro">从第一晚开始，把时刻和生活记在一起。</p>
-              </div>
-              <div class="summary-panel">
-                <h2 id="trendTitle" class="sr-only">近期记录摘要</h2>
-                <div class="summary-topline">
-                  <p class="recap-description" id="summaryText"></p>
-                  <div class="period-switch" role="group" aria-label="摘要时间范围">
-                    <button type="button" data-summary-days="7" aria-pressed="false">近 7 天</button>
-                    <button type="button" data-summary-days="28" aria-pressed="true">近 28 天</button>
-                  </div>
+        <section class="workspace" id="trendWorkspace" aria-label="个人作息档案">
+          <div id="journalPage" class="page-view">
+            <section aria-labelledby="journalTitle" class="recap-panel">
+              <div class="summary-topline">
+                <p class="recap-description" id="summaryText"></p>
+                <div class="period-switch" role="group" aria-label="回看天数">
+                  <button type="button" data-summary-days="7" aria-pressed="true">近 7 天</button>
+                  <button type="button" data-summary-days="28" aria-pressed="false">近 28 天</button>
                 </div>
+              </div>
+              <div class="review-heading">
+                <div><h1 id="journalTitle">日常，有它的页码。</h1><p class="journal-intro" id="journalIntro"></p></div>
                 <div class="stats-grid" id="statsGrid"></div>
-                <p class="consecutive-summary" id="consecutiveSummary"></p>
               </div>
             </section>
-
-            <section class="archive-section" aria-labelledby="archiveTitle">
-              <div class="archive-heading">
-                <h2 id="archiveTitle">每个月，一个章节</h2>
-                <span class="range-label" id="rangeLabel"></span>
+            <section class="review-empty" id="emptyReview" hidden>
+              <h2>从第一晚开始</h2>
+              <p>记下就寝和离床时刻，也可以写下生活里的小事。已有记录时，请先确认当前账号或从备份恢复。</p>
+              <button class="primary-button" type="button" data-open-record>记下一晚 ↗</button>
+              <button class="text-button" type="button" data-open-settings>查看目标与云同步</button>
+            </section>
+            <div id="recentWorkspace" hidden>
+              <div class="review-spread">
+                <section class="review-plot" aria-labelledby="trendTitle">
+                  <div class="plot-head">
+                    <h2 id="trendTitle">逐晚时刻</h2>
+                    <div class="legend">
+                      <span><i class="dot sleep-dot"></i><span id="reviewBedLabel">就寝</span></span>
+                      <span><i class="dot wake-dot"></i>离床</span>
+                      <span><i class="review-dash"></i>目标</span>
+                      <span><i class="review-ring"></i><span id="thresholdLabel">延后标记</span></span>
+                    </div>
+                  </div>
+                  <div id="weekSteps" hidden>
+                    <button type="button" data-week-step="-1" aria-label="显示前一周">←</button>
+                    <span id="weekRange"></span>
+                    <button type="button" data-week-step="1" aria-label="显示后一周">→</button>
+                  </div>
+                  <div id="reviewGraph" role="group" aria-label="逐晚时刻。点选或按左右键切换日期，回车读详情。"></div>
+                  <div class="review-foot"><span id="markCount"></span><button class="text-button" type="button" data-open-marks>逐晚查看标记 ↗</button></div>
+                  <button class="read-recent" type="button" id="readRecent"></button>
+                </section>
+                <aside id="reviewDetail" aria-label="近期单晚详情" aria-live="polite"></aside>
               </div>
+              <section class="review-context" id="reviewContext" aria-label="回看线索"></section>
+              <details class="review-method">
+                <summary>平均时刻、连续记录与统计口径</summary>
+                <p id="consecutiveSummary"></p>
+                <p>按起床日统计，截至最新记录。中位数按每晚的就寝、离床及记录时段分别计算，跨午夜按夜间顺序排列。缺记日不补值，连续晚数遇缺日中断。</p>
+                <p>圆环标出比当晚目标延后超过阈值的时刻，短于 6 小时的记录时段单独标记。同晚可有多个原因。记录时段包含清醒时间，不能直接当作睡眠时长。</p>
+              </details>
+            </div>
+          </div>
+          <div class="page-view" id="archivePage" hidden>
+            <div class="archive-opening"><p class="eyebrow" id="rangeLabel"></p><h1>月份对照</h1><p id="monthIntro" class="journal-intro"></p></div>
+            <section class="months-layout" aria-label="每月中位时刻与时间标记" id="monthsLayout">
+              <div>
+                <div class="month-compare table-heading"><span>月份</span><span>就寝中位</span><span>离床中位</span><span>标记晚数 / 已记</span></div>
+                <div id="monthRows" role="group" aria-label="选择月份"></div>
+                <p class="chart-caption">横条表示有任一标记的夜晚占比。只统计已记录的夜晚，按各自的当晚目标判断。</p>
+              </div>
+              <aside id="monthInfo" class="review-leaf" aria-live="polite" aria-label="所选月份统计"></aside>
+            </section>
+            <details id="miniArchive" class="archive-section">
+              <summary>月份缩略图　<span id="archiveTitle"></span></summary>
               <div class="month-grid" id="monthJump" aria-label="按月份查看"></div>
-            </section>
-
+            </details>
             <section class="trend-workspace" aria-labelledby="chartTitle">
               <h2 id="chartTitle" class="sr-only">月份的日常</h2>
               <div class="trend-content">
@@ -96,7 +137,8 @@
               </div>
             </section>
 
-            <details class="continuity-details" id="continuousOverview">
+          </div>
+          <details class="continuity-details" id="continuousOverview">
               <summary><span>查看连续轨迹</span><span class="disclosure-mark" aria-hidden="true">＋</span></summary>
               <div class="continuity-body">
                 <div class="overview-heading">
@@ -105,61 +147,73 @@
                 </div>
                 <svg id="trendChart" role="img" aria-labelledby="overviewTitle" aria-describedby="trendDescription"></svg>
                 <p class="sr-only" id="trendDescription"></p>
-                <p class="chart-caption">实线为每日时刻，虚线为 7 日中位数。空缺日期保留在时间轴上。</p>
+                <p class="chart-caption">实线为每日时刻，虚线为 7 日中位数。圆环表示时刻延后，菱形表示时段短于 6 小时，缺记日用 × 标出。</p>
               </div>
             </details>
-          </section>
-        </div>
+        </section>
 
         <div id="ledgerPage" class="page-view" hidden>
           <div class="ledger-opening">
             <div><p class="eyebrow">逐日目录</p><h1 id="ledgerTitle">每一页，都有来处。</h1><p class="journal-intro">回看某一天的时刻、标签，还有当时留下的话。</p></div>
             <button class="text-button ledger-create" type="button" data-open-record>记下一晚 <span class="arrow" aria-hidden="true">↗</span></button>
           </div>
-          <div class="ledger-layout">
-            <section class="ledger-workspace" id="ledgerWorkspace" aria-labelledby="entryListTitle">
-              <div class="ledger-heading"><h2 id="entryListTitle">记录簿</h2><label class="ledger-search"><span class="sr-only">搜索日期、备注或标签</span><input type="search" id="entrySearch" placeholder="搜索日期、备注或标签" autocomplete="off" /></label></div>
-              <div id="entryList" class="entry-list"></div>
-            </section>
-            <aside class="anomaly-workspace" id="anomalyWorkspace" aria-labelledby="anomalyTitle">
-              <p class="eyebrow">页边记</p><h2 id="anomalyTitle">近期时间标记</h2>
-              <p class="section-description">把时刻放回当时的生活里。时间标记沿用每晚自己的目标。</p>
-              <div id="anomalyList" class="anomaly-list"></div>
-            </aside>
-          </div>
+          <section id="ledgerWorkspace" aria-labelledby="entryListTitle">
+            <div class="ledger-heading">
+              <h2 id="entryListTitle">记录簿</h2>
+              <label class="ledger-search"><span class="sr-only">搜索日期、备注或标签</span><input type="search" id="entrySearch" placeholder="搜索日期、备注或标签" autocomplete="off" /></label>
+              <button type="button" class="text-button" data-open-marks id="ledgerMarks">近期标记 ↗</button>
+            </div>
+            <div class="ledger-filters"><label>时间标记<select id="reasonFilter" aria-label="按时间标记筛选">
+              <option value="">全部记录</option><option value="marked">所有标记</option><option value="late-bed">就寝偏晚</option>
+              <option value="late-wake">离床偏晚</option><option value="short-sleep">不足 6h</option><option value="unmarked">未标记</option>
+            </select></label><label>生活情境<select id="tagFilter" aria-label="按生活情境筛选"></select></label><label>日期范围<select id="ledgerScope" aria-label="记录簿日期范围"><option value="">全部日期</option><option value="7">近 7 天</option><option value="28">近 28 天</option></select></label><span id="entryCount" role="status"></span></div>
+            <div id="entryList" class="entry-list"></div>
+            <button type="button" id="loadEntriesBtn" class="text-button" hidden>显示更多</button>
+          </section>
         </div>
       </main>
 
       <footer class="app-footer">
-        <div class="footer-topline"><p class="chart-caveat">就寝到离床为记录时段，未扣除清醒时间；时间规则不代表睡眠质量。</p><span class="footer-wordmark">DAWN &amp; DUSK</span></div>
-        <div class="freshness-row"><div class="freshness-copy"><p id="dataFreshness"></p><p id="recordCoverage"></p><span class="trend-source" id="trendSourceStatus" data-status="checking">正在读取数据</span></div><button type="button" class="text-button" id="checkSyncBtn">刷新核对</button></div>
+        <div class="footer-topline"><p class="chart-caveat">就寝到离床的记录时段包含清醒时间。时间标记仅用于回看作息。</p><span class="footer-wordmark">DAWN &amp; DUSK</span></div>
+        <div class="freshness-row"><div class="freshness-copy"><p id="dataFreshness"></p><p id="recordCoverage"></p></div><button type="button" class="text-button" id="checkSyncBtn">刷新核对</button></div>
       </footer>
     </div>
 
+    <dialog class="app-dialog" id="marksDialog" aria-labelledby="marksTitle">
+      <div class="dialog-content">
+        <header class="dialog-heading"><h2 id="marksTitle">近期标记</h2><button class="dialog-close" type="button" data-close-dialog aria-label="关闭标记列表">×</button></header>
+        <div id="markFilters" role="group" aria-label="按标记原因筛选"></div>
+        <p class="chart-caption">同一晚可有多种原因。点日期查看当晚记录。</p>
+        <div id="anomalyList"></div>
+      </div>
+    </dialog>
+    <dialog class="app-dialog" id="readerDialog" aria-label="当晚详情"><div id="readerBody"></div></dialog>
     <dialog id="recordDialog" class="app-dialog record-dialog" aria-labelledby="recordDialogTitle">
       <section id="recordWorkspace" class="dialog-content">
         <header class="dialog-heading"><div><p class="eyebrow">日常的新一页</p><h2 id="recordDialogTitle">记下昨夜</h2></div><button class="dialog-close" type="button" data-close-dialog="recordDialog" aria-label="关闭记录">×</button></header>
-        <p class="dialog-intro">记下时刻，也给生活留几句话。</p>
+
         <form id="entryForm" class="entry-form">
           <input id="editingId" type="hidden" />
-          <label><span>记录日期</span><input id="sleepDate" name="sleepDate" type="date" aria-describedby="dateHint" required /><small class="field-hint" id="dateHint">按起床日记录：昨晚到今早的这一晚，记在今天。</small></label>
+          <label><span>记录日期（起床日）</span><input id="sleepDate" name="sleepDate" type="date" aria-describedby="dateHint" required /><small class="field-hint" id="dateHint">昨晚到今早的这一晚，记在今天。</small></label>
           <div class="field-grid time-fields">
-            <label><span class="sleep-text">就寝时间</span><input id="bedTime" name="bedTime" type="time" aria-describedby="targetDefaultHint" required /></label>
+            <label><span class="sleep-text" id="bedFieldLabel">上床时间</span><input id="bedTime" name="bedTime" type="time" aria-describedby="targetDefaultHint" required /></label>
             <label><span class="wake-text">离床时间</span><input id="wakeTime" name="wakeTime" type="time" aria-describedby="targetDefaultHint" required /></label>
           </div>
-          <p class="field-hint target-default-hint" id="targetDefaultHint">新记录预填目标时刻，请按实际情况调整。保存后才会计入记录。</p>
-          <label><span>就寝时间的含义</span><select id="bedTimeKind" name="bedTimeKind"><option value="bed">上床准备休息</option><option value="asleep">估计睡着</option><option value="unspecified">历史记录 · 尚未确认</option></select></label>
+          <p class="field-hint target-default-hint" id="targetDefaultHint">已预填目标时刻，请按实际情况调整。</p>
+          <output id="entryDuration" class="field-hint" aria-live="polite"></output>
+          <label><span>备注</span><textarea id="note" name="note" rows="3" placeholder="昨晚和今早，有什么想记下的？"></textarea></label>
+          <fieldset class="tag-fieldset"><legend>生活情境</legend><div class="tag-grid" id="tagGrid"></div></fieldset>
+          <label class="kind-field"><span>就寝时间的含义</span><select id="bedTimeKind" name="bedTimeKind"><option value="bed">上床准备休息</option><option value="asleep">估计睡着</option><option value="unspecified">历史记录 · 尚未确认</option></select></label>
           <details class="sleep-details" id="sleepDetails">
             <summary><span>补充睡眠情况 <small>选填</small></span><span class="disclosure-mark" aria-hidden="true">＋</span></summary>
             <p class="field-hint">记得多少填多少。不确定的时间可以留空。</p>
             <div class="field-grid"><label><span>估计睡着</span><input id="sleepOnsetTime" type="time" /></label><label><span>最终醒来</span><input id="finalWakeTime" type="time" /></label></div>
+            <output id="wakeGap" class="field-hint"></output>
             <label><span>夜间清醒合计（分钟）</span><input id="awakeMinutes" type="number" min="0" max="1440" step="1" placeholder="不确定可留空" /></label>
             <label><span>晨起感受</span><select id="morningFeeling"><option value="">未记录</option><option value="rested">精神不错</option><option value="neutral">一般</option><option value="tired">仍然疲惫</option></select></label>
           </details>
           <p class="form-message" id="entryMessage" role="status" aria-live="polite" hidden></p>
-          <fieldset class="tag-fieldset"><legend>生活情境</legend><div class="tag-grid" id="tagGrid"></div></fieldset>
-          <label><span>备注</span><textarea id="note" name="note" rows="4" placeholder="是什么让这一晚有所不同？"></textarea></label>
-          <div class="form-actions"><button class="text-button" id="resetFormBtn" type="button">新建记录</button><button class="primary-button" type="submit">保存这一晚 <span class="arrow" aria-hidden="true">↗</span></button></div>
+          <div class="form-actions"><button class="text-button" id="resetFormBtn" type="button">新建记录</button><button class="primary-button" type="submit">保存记录</button></div>
         </form>
       </section>
     </dialog>

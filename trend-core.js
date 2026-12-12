@@ -308,6 +308,62 @@
     return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
   }
 
+  // Only observed nights contribute to medians. The inclusive calendar span
+  // remains intact so a sparse period can display its actual coverage.
+  function summarizeSortedPeriod(observations, startDate, endDate) {
+    const items = observations.filter((item) => item.date >= startDate && item.date <= endDate);
+    const summary = {
+      startDate,
+      endDate,
+      items,
+      count: items.length,
+      expectedDays: startDate ? dateToDayNumber(endDate) - dateToDayNumber(startDate) + 1 : 0,
+      medianBed: median(items.map((item) => item.bedNorm)),
+      medianWake: median(items.map((item) => item.wakeNorm)),
+      medianDuration: median(items.map((item) => item.duration)),
+      markedCount: 0,
+      lateBedCount: 0,
+      lateWakeCount: 0,
+      shortCount: 0,
+      onlyWakeCount: 0,
+    };
+    for (const item of items) {
+      // The app keeps the original reason objects when it formats the labels.
+      const reasons = item.targetReasonDetails ?? item.targetReasons ?? [];
+      const types = new Set(reasons.map((reason) => reason.type));
+      if (types.size) summary.markedCount += 1;
+      if (types.has("late-bed")) summary.lateBedCount += 1;
+      if (types.has("late-wake")) {
+        summary.lateWakeCount += 1;
+        if (types.size === 1) summary.onlyWakeCount += 1;
+      }
+      if (types.has("short-sleep")) summary.shortCount += 1;
+    }
+    return summary;
+  }
+
+  function summarizePeriod(items, { startDate, endDate } = {}) {
+    if (!isValidDateString(startDate) || !isValidDateString(endDate) || startDate > endDate) {
+      return summarizeSortedPeriod([], null, null);
+    }
+    return summarizeSortedPeriod(dedupeEntriesByDate(Array.isArray(items) ? items : []), startDate, endDate);
+  }
+
+  function getPeriodComparison(items, { asOfDate, windowDays = 7 } = {}) {
+    const days = windowDays === 28 ? 28 : 7;
+    const observations = dedupeEntriesByDate(Array.isArray(items) ? items : []);
+    const cutoff = isValidDateString(asOfDate) ? asOfDate : null;
+    const latest = observations.findLast((item) => !cutoff || item.date <= cutoff);
+    if (!latest) return { current: summarizePeriod([]), previous: summarizePeriod([]) };
+
+    // Anchor once. A gap at the end of the previous period must not shift it.
+    const lastDay = dateToDayNumber(latest.date);
+    const windowEndingOn = (day) => summarizeSortedPeriod(
+      observations, dayNumberToDate(day - days + 1), dayNumberToDate(day),
+    );
+    return { current: windowEndingOn(lastDay), previous: windowEndingOn(lastDay - days) };
+  }
+
   function addRollingMedians(days, windowSize = 7, minSamples = 4) {
     return days.map((day, index) => {
       if (!day.item) return { ...day, bedMedian: null, wakeMedian: null };
@@ -379,6 +435,8 @@
     groupTimelineByMonth,
     sortMonthsNewestFirst,
     median,
+    summarizePeriod,
+    getPeriodComparison,
     addRollingMedians,
     makeSegmentedPath,
     makeContinuousPath,
